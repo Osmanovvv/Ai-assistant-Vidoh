@@ -91,6 +91,8 @@ let next = 0;
 // Окно Telegram (сто апдейтов) забито застрявшими: см. `main`.
 let windowFull = false;
 const chains = new Map();
+// Повторы застрявших оплат: при остановке ждём и их.
+const stuck = new Set();
 function enqueue(update) {
   pending.add(update.update_id);
   const key = chatKey(update);
@@ -106,8 +108,18 @@ function enqueue(update) {
     }
 
     // Дальше — вне очереди чата: заплатившему бот должен отвечать.
-    log(`ОПЛАТА ЗАСТРЯЛА: апдейт ${update.update_id}, повторяю до победного`);
-    void deliver(update, MAX_ATTEMPTS + 1, Infinity).then(() => pending.delete(update.update_id));
+    // В журнал — то, по чему платёж находится в базе и у Telegram.
+    const paid = update.message?.successful_payment ?? update.message?.refunded_payment;
+    log(
+      `ОПЛАТА ЗАСТРЯЛА: апдейт ${update.update_id}, чат ${chatKey(update)},`,
+      `счёт ${paid?.invoice_payload ?? update.subscription?.invoice_payload},`,
+      `платёж ${paid?.telegram_payment_charge_id}. Повторяю до победного`,
+    );
+    const retry = deliver(update, MAX_ATTEMPTS + 1, Infinity).then(() => {
+      pending.delete(update.update_id);
+      stuck.delete(retry);
+    });
+    stuck.add(retry);
   });
   chains.set(key, turn);
   turn.finally(() => {
@@ -120,7 +132,7 @@ for (const sig of ['SIGTERM', 'SIGINT']) {
   process.on(sig, async () => {
     stopping = true;
     log('останавливаюсь, дожидаюсь передачи');
-    await Promise.allSettled([...chains.values()]);
+    await Promise.allSettled([...chains.values(), ...stuck]);
     // Подтвердить отданное, чтобы новый опросчик не получил его ещё раз.
     try {
       await tg('getUpdates', { offset: Math.min(next, ...pending), limit: 1, timeout: 0 }, 5_000);
