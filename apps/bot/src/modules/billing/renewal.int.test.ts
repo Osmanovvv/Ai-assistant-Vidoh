@@ -1,4 +1,4 @@
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -113,6 +113,15 @@ async function payingPerson(params: {
       paidUntil: params.periodEnd,
     },
   });
+  await warn(person);
+}
+
+/** Предупреждение о списании ушло: без него проход не списывает. */
+async function warn(person: string): Promise<void> {
+  await testDb()
+    .update(billingSubscriptions)
+    .set({ renewalNoticedFor: sql`${billingSubscriptions.currentPeriodEnd}` })
+    .where(eq(billingSubscriptions.userId, person));
 }
 
 beforeEach(async () => {
@@ -130,6 +139,23 @@ beforeEach(async () => {
 });
 
 describe('продление уходит вовремя и один раз', () => {
+  it('не предупредили — не списываем', async () => {
+    await payingPerson({ periodEnd: new Date('2026-10-01T10:00:00.000Z') });
+    await testDb().update(billingSubscriptions).set({ renewalNoticedFor: null });
+
+    const rk = robokassa('OK1234');
+    const round = await runRenewals({
+      db: testDb(),
+      logger,
+      robokassa: rk.deps,
+      settings,
+      now: () => new Date('2026-09-30T12:00:00.000Z'),
+    });
+
+    expect(round).toMatchObject({ charged: 0, skipped: 1 });
+    expect(rk.asked).toHaveLength(0);
+  });
+
   it('второе продление ссылается на первый платёж, а не на прошлое списание', async () => {
     // Требование Робокассы: в PreviousInvoiceID — первый платёж серии.
     await payingPerson({ periodEnd: new Date('2026-10-01T10:00:00.000Z') });
@@ -156,6 +182,8 @@ describe('продление уходит вовремя и один раз', ()
         paidUntil: new Date('2026-11-01T10:00:00.000Z'),
       },
     });
+
+    await warn(userId);
 
     const rk = robokassa('OK1234');
     await runRenewals({
@@ -313,6 +341,8 @@ describe('продление уходит вовремя и один раз', ()
         paidUntil: new Date('2026-10-01T11:00:00.000Z'),
       },
     });
+
+    await warn(other);
 
     const rk = robokassa('OK1234');
     const now = () => new Date('2026-09-30T12:00:00.000Z');

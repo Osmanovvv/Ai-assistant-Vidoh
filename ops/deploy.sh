@@ -62,7 +62,7 @@ sshx "test -f $REMOTE_DIR/.env" \
 # Общий ли это сервер. Спрашивается один раз и словом: `ssh test -f` не
 # отличает «файла нет» от обрыва связи, а ошибка здесь поставила бы
 # расписание, которое чистит журналы чужих контейнеров.
-SHARED_SERVER=$(sshx "if [ -f $REMOTE_DIR/docker-compose.server.yml ]; then echo yes; else echo no; fi") || true
+SHARED_SERVER=$(sshx "if [ -e $REMOTE_DIR/docker-compose.server.yml ] || [ -L $REMOTE_DIR/docker-compose.server.yml ]; then echo yes; else echo no; fi") || true
 case "$SHARED_SERVER" in
   yes | no) ;;
   *) fail "не удалось узнать, общий ли это сервер" ;;
@@ -159,6 +159,10 @@ sshx "cd $REMOTE_DIR && bash ops/preserve-image.sh rollback"
 
 say "Собираю образ и поднимаю сервисы"
 sshx "cd $REMOTE_DIR && $COMPOSE up -d --build --remove-orphans"
+if [ "$SHARED_SERVER" = yes ]; then
+  # Код опросчика подключён томом: сам compose его правок не замечает.
+  sshx "cd $REMOTE_DIR && $COMPOSE restart tgpoll"
+fi
 
 # Конфиг Caddy лежит в примонтированном файле. Compose видит, что описание
 # контейнера не изменилось, и не пересоздаёт его — правка Caddyfile сама по

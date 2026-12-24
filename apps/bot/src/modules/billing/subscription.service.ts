@@ -4,6 +4,7 @@ import { batches, billingSubscriptions } from '../../db/schema.js';
 import type { Database, Executor } from '../../infra/db.js';
 import type { SettingsRegistry } from '../settings/settings.repo.js';
 import {
+  supersededBy,
   createInvoice,
   endPeriodNow,
   invoiceByRef,
@@ -657,6 +658,22 @@ async function applyInside(
   const finish = async (): Promise<void> => {
     if (noted.id !== undefined) await markEventProcessed(db, noted.id, now);
   };
+
+  /**
+   * Звёзды: отмена, сбой или возврат **прежней** подписки не трогают
+   * новую. Иначе отключённый старый месяц гасил бы продление у нас, а
+   * возврат лишнего списания обрывал бы оплаченный год.
+   */
+  if (
+    params.provider === 'telegram:stars' &&
+    event.kind !== 'paid' &&
+    (await supersededBy(db, invoice))
+  ) {
+    if (event.kind === 'refunded') await markInvoiceRefunded(db, { id: invoice.id, now });
+    await finish();
+
+    return { kind: 'duplicate' };
+  }
 
   if (event.kind === 'renewalStopped') {
     await stopAutoRenew(db, { userId: invoice.userId, provider: params.provider, now });

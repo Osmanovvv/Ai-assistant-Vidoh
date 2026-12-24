@@ -176,6 +176,19 @@ export async function runRenewals(deps: RenewalDeps): Promise<RenewalRound> {
       continue;
     }
 
+    /**
+     * Без предупреждения не списываем (оферта п. 7.4.1). Не дошло —
+     * проход предупреждений повторит в течение часа, и спишется следом.
+     */
+    if (subscription.renewalNoticedFor?.getTime() !== subscription.currentPeriodEnd.getTime()) {
+      deps.logger.warn(
+        { userId: subscription.userId },
+        'Списание отложено: человек не предупреждён',
+      );
+      skipped += 1;
+      continue;
+    }
+
     const parent = await parentPaymentFor(deps.db, {
       provider: ROBOKASSA_RAIL,
       userId: subscription.userId,

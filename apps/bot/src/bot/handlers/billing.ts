@@ -263,6 +263,40 @@ async function promoRow(
  * одно поле `promo`. Две копии этого кода разошлись бы в оговорке про
  * продление, а она и есть главное, что человек здесь читает.
  */
+type StarsHold = 'none' | 'paid' | 'renewing';
+
+/**
+ * Что уже оплачено звёздами.
+ *
+ * Telegram ведёт свою подписку сам и про вторую покупку не знает: месяц
+ * поверх месяца дал бы два списания, а год поверх месяца — год и списания
+ * дальше. Поэтому пока подписка продлевается, новую не продаём, а поверх
+ * оплаченного срока продаём только разовый платёж: он прибавляется к концу,
+ * тогда как подписка списывалась бы раньше, чем обещает экран.
+ */
+async function starsHoldOf(db: Database, userId: string): Promise<StarsHold> {
+  const live = (await subscriptionsOf(db, userId)).find(
+    (one) => one.provider === 'telegram:stars' && one.currentPeriodEnd.getTime() > Date.now(),
+  );
+
+  if (live === undefined) return 'none';
+  return live.autoRenew ? 'renewing' : 'paid';
+}
+
+/** Можно ли сейчас продать этому человеку тариф с продлением. */
+async function renewsFor(
+  deps: BillingHandlerDeps,
+  params: {
+    readonly provider: PaymentProvider;
+    readonly plan: PlanKind;
+    readonly rail: Rail;
+    readonly userId: string;
+  },
+): Promise<boolean> {
+  if (!params.provider.canRenew(params.plan)) return false;
+  return params.rail !== 'telegram:stars' || (await starsHoldOf(deps.db, params.userId)) === 'none';
+}
+
 async function sendCheckout(
   deps: BillingHandlerDeps,
   ctx: Pick<Context, 'reply'>,
@@ -284,6 +318,20 @@ async function sendCheckout(
   const planName = params.plan === 'monthly' ? texts.billing.monthly : texts.billing.yearly;
 
   try {
+    if (
+      params.rail === 'telegram:stars' &&
+      (await starsHoldOf(deps.db, params.userId)) === 'renewing'
+    ) {
+      await ctx.reply(texts.billing.starsAlreadyRenew, {
+        reply_markup: {
+          inline_keyboard: [
+            [{ text: texts.billing.buttonCancel, callback_data: BILLING_ACTION.cancel }],
+          ],
+        },
+      });
+      return;
+    }
+
     const outcome = await startCheckout(deps.db, {
       userId: params.userId,
       tgId: params.tgId,
@@ -628,7 +676,7 @@ export function registerBillingHandlers(bot: Bot, deps: BillingHandlerDeps): voi
         return;
       }
 
-      if (provider.canRenew(plan)) {
+      if (await renewsFor(deps, { provider, plan, rail, userId: user.id })) {
         // Тариф умеет продлеваться — значит сперва согласие, потом счёт.
         const view = await consentView(deps, {
           userId: user.id,
@@ -675,7 +723,7 @@ export function registerBillingHandlers(bot: Bot, deps: BillingHandlerDeps): voi
         return;
       }
 
-      if (!provider.canRenew(plan)) {
+      if (!(await renewsFor(deps, { provider, plan, rail, userId: user.id }))) {
         // Кнопка прежних времён: рельс этот тариф не продлевает, и экран
         // с датой списания обещал бы то, чего не будет.
         await sendCheckout(deps, ctx, {
@@ -731,7 +779,8 @@ export function registerBillingHandlers(bot: Bot, deps: BillingHandlerDeps): voi
       }
 
       // Решение человека едет в кнопке: «1» — согласился на автосписания.
-      const consented = agreed && provider.canRenew(plan);
+      const consented =
+        agreed && (await renewsFor(deps, { provider, plan, rail, userId: user.id }));
 
       /**
        * Согласие записывается **до** счёта (оферта п. 7.2.2).
@@ -950,6 +999,29 @@ export function registerBillingHandlers(bot: Bot, deps: BillingHandlerDeps): voi
         return;
       }
 
+      /**
+       * Платит владелец счёта, и счёт ещё годится.
+       *
+       * Ссылку можно переслать: период получил бы один, а списывалось бы у
+       * другого. И ссылка живёт в чате дольше, чем верна: за это время
+       * подписка могла появиться.
+       */
+      const payer = await findByTgId(deps.db, ctx.from.id);
+      const hold = await starsHoldOf(deps.db, invoice.userId);
+
+      if (
+        payer?.id !== invoice.userId ||
+        hold === 'renewing' ||
+        (hold === 'paid' && invoice.autoRenew)
+      ) {
+        deps.logger.warn(
+          { ref, foreign: payer?.id !== invoice.userId, hold },
+          'Счёт звёздами больше не подходит: оплата отклонена',
+        );
+        await ctx.answerPreCheckoutQuery(false, (await textsOf(deps)).billing.invoiceOutdated);
+        return;
+      }
+
       await ctx.answerPreCheckoutQuery(true);
     } catch (error) {
       /**
@@ -968,6 +1040,9 @@ export function registerBillingHandlers(bot: Bot, deps: BillingHandlerDeps): voi
   /**
    * Новая покупка звёздами заменяет прежнюю звёздную подписку.
    *
+   * Страховка: обычным путём сюда не попасть, вторую подписку не продаёт
+   * `starsHoldOf`. Остаётся гонка двух счетов, подтверждённых подряд.
+   *
    * Telegram о замене не знает: без отмены он списывал бы месяц и у того,
    * кто купил год. Не вышло отменить — продление у нас остаётся
    * включённым: так экран говорит правду, а кнопка отмены работает.
@@ -976,6 +1051,8 @@ export function registerBillingHandlers(bot: Bot, deps: BillingHandlerDeps): voi
     before: BillingSubscription | undefined,
     tgId: number,
     newRef: string | undefined,
+    /** Новая покупка сама продлевается — тогда ключ отмены уже её. */
+    newRenews: boolean,
   ): Promise<void> => {
     const oldRef = before?.subscriptionRef;
     if (before?.autoRenew !== true || oldRef == null || oldRef === newRef) return;
@@ -991,7 +1068,7 @@ export function registerBillingHandlers(bot: Bot, deps: BillingHandlerDeps): voi
         'Прежняя подписка в звёздах не отменилась после новой покупки: отменить руками',
       );
 
-      if (newRef === undefined) {
+      if (!newRenews) {
         await deps.db
           .update(billingSubscriptions)
           .set({ autoRenew: true, subscriptionRef: oldRef })
@@ -1130,7 +1207,7 @@ export function registerBillingHandlers(bot: Bot, deps: BillingHandlerDeps): voi
     const texts = await textsOf(deps, user?.id);
 
     if (applied.kind === 'applied' && event.kind === 'paid' && !event.renewal) {
-      await stopReplaced(before, tgId, event.subscriptionRef);
+      await stopReplaced(before, tgId, event.subscriptionRef, event.paidUntil !== undefined);
     }
 
     if (applied.kind === 'applied') {

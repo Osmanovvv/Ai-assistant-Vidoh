@@ -1,4 +1,4 @@
-import { and, count, desc, eq, gt, isNotNull, notInArray, sql } from 'drizzle-orm';
+import { and, count, desc, eq, gt, isNotNull, ne, notInArray, sql } from 'drizzle-orm';
 
 import {
   billingConsents,
@@ -311,6 +311,46 @@ export async function parentPaymentFor(
  * Неудачные и возвращённые не считаются живыми: периода человек не
  * получил, право на первый период за ним осталось.
  */
+/**
+ * Есть ли покупка новее этой: тогда события старой её не касаются.
+ *
+ * Отсчёт — от первого счёта с этой меткой: продления Telegram заводят
+ * строки с той же меткой, и последняя из них может быть моложе покупки.
+ */
+export async function supersededBy(
+  db: Executor,
+  invoice: Pick<BillingInvoice, 'userId' | 'provider' | 'ref'>,
+): Promise<boolean> {
+  if (invoice.userId === null) return false;
+
+  const [first] = await db
+    .select({ createdAt: billingInvoices.createdAt })
+    .from(billingInvoices)
+    .where(
+      and(eq(billingInvoices.provider, invoice.provider), eq(billingInvoices.ref, invoice.ref)),
+    )
+    .orderBy(billingInvoices.createdAt)
+    .limit(1);
+  if (first === undefined) return false;
+
+  const [newer] = await db
+    .select({ id: billingInvoices.id })
+    .from(billingInvoices)
+    .where(
+      and(
+        eq(billingInvoices.userId, invoice.userId),
+        eq(billingInvoices.provider, invoice.provider),
+        eq(billingInvoices.kind, 'initial'),
+        eq(billingInvoices.status, 'paid'),
+        ne(billingInvoices.ref, invoice.ref),
+        gt(billingInvoices.createdAt, first.createdAt),
+      ),
+    )
+    .limit(1);
+
+  return newer !== undefined;
+}
+
 export async function livePromoInvoice(
   db: Executor,
   params: { readonly userId: string },

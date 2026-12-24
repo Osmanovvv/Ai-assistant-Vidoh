@@ -1153,6 +1153,10 @@ export interface TextProfile {
     readonly checkoutFailed: string;
     /** Второе нажатие «Заплатить» на уже оплаченном счёте (п. 2.5). */
     readonly invoiceAlreadyPaid: string;
+    /** Звёздная подписка уже продлевается: вторую не продаём. */
+    readonly starsAlreadyRenew: string;
+    /** Счёт чужой или устарел: отказ до списания. */
+    readonly invoiceOutdated: string;
     /** Ответ на /paysupport — требование правил Telegram. */
     readonly paySupport: string;
     /** Ответ на /terms — требование правил Telegram. */

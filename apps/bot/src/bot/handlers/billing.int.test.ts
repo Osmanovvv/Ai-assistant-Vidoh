@@ -19,6 +19,7 @@ import {
   subscriptionOf,
 } from '../../modules/billing/billing.repo.js';
 import type { PaymentProvider } from '../../modules/billing/provider.js';
+import { applyPaymentEvent } from '../../modules/billing/subscription.service.js';
 import { createStarsProvider } from '../../modules/billing/providers/stars.js';
 import { periodEndAfter, RENEWAL_LEAD_MS, type Rail } from '../../modules/billing/tariffs.js';
 import { untilText } from '../../modules/billing/checkout.service.js';
@@ -1095,7 +1096,113 @@ describe('оплата звёздами приходит апдейтом', () =
 
     const live = await subscriptionOf(testDb(), { userId, provider: 'telegram:stars' });
     expect(live?.autoRenew).toBe(true);
-    expect(live?.subscriptionRef).not.toBeNull();
+    // Ключ отмены — прежней подписки: с номером годового платежа Telegram
+    // отменять нечего.
+    expect(live?.subscriptionRef).toBe('charge-месяц');
+  });
+
+  async function liveStars(autoRenew: boolean): Promise<void> {
+    await testDb()
+      .insert(billingSubscriptions)
+      .values({
+        provider: 'telegram:stars',
+        userId,
+        plan: 'monthly',
+        autoRenew,
+        currentPeriodEnd: new Date(Date.now() + 20 * 24 * 3_600_000),
+        subscriptionRef: 'charge-живой',
+      });
+  }
+
+  async function preCheckout(from: number): Promise<ApiCall | undefined> {
+    const { bot, calls } = createTestBot({ 'telegram:stars': stars() });
+    await bot.init();
+    seq += 1;
+    await bot.handleUpdate({
+      update_id: 750_000 + seq,
+      pre_checkout_query: {
+        id: '9',
+        from: { id: from, is_bot: false, first_name: 'Нина' },
+        currency: 'XTR',
+        total_amount: 150,
+        invoice_payload: 'счёт',
+      },
+    });
+    return calls.find((call) => call.method === 'answerPreCheckoutQuery');
+  }
+
+  it('пересланный счёт чужой человек не оплатит', async () => {
+    await starsInvoice('счёт');
+    await upsertUser(testDb(), { tgId: TG_ID + 1, firstName: 'Чужая' });
+
+    const answer = await preCheckout(TG_ID + 1);
+
+    expect(answer?.payload['ok']).toBe(false);
+    expect(answer?.payload['error_message']).toBe(defaultTexts.billing.invoiceOutdated);
+  });
+
+  it.each([true, false])(
+    'старый счёт на подписку при живой подписке отклоняется (продлевается: %s)',
+    async (autoRenew) => {
+      await starsInvoice('счёт');
+      await liveStars(autoRenew);
+
+      expect((await preCheckout(TG_ID))?.payload['ok']).toBe(false);
+    },
+  );
+
+  it('подписка продлевается — вторую не продаём, а предлагаем отключить', async () => {
+    await putSetting(testDb(), { name: 'priceYearlyStars', value: '1699' });
+    await liveStars(true);
+    const provider = stars();
+    const { bot, calls } = createTestBot({ 'telegram:stars': provider });
+    await bot.init();
+
+    await bot.handleUpdate(callbackUpdate(`${BILLING_ACTION.buyPrefix}s:yearly`));
+
+    expect(textOf(sent(calls)[0])).toBe(defaultTexts.billing.starsAlreadyRenew);
+    expect(buttonsOf(sent(calls)[0])[0]?.callback_data).toBe(BILLING_ACTION.cancel);
+  });
+
+  it('срок оплачен, продление отключено — месяц продаётся разовым', async () => {
+    await putSetting(testDb(), { name: 'priceMonthlyStars', value: '229' });
+    await liveStars(false);
+    const links: unknown[][] = [];
+    const { bot, calls } = createTestBot({
+      'telegram:stars': createStarsProvider({
+        api: {
+          createInvoiceLink: (...args: unknown[]) => {
+            links.push(args);
+            return Promise.resolve('https://t.me/$счёт');
+          },
+        } as never,
+      }),
+    });
+    await bot.init();
+
+    await bot.handleUpdate(callbackUpdate(`${BILLING_ACTION.buyPrefix}s:monthly`));
+
+    expect(textOf(sent(calls)[0])).toContain(defaultTexts.billing.oneTimeNote);
+    expect(links[0]?.at(-1)).toEqual({});
+  });
+
+  it('возврат за прежний месяц не обрывает купленный позже год', async () => {
+    await yearOverMonth({ editUserStarSubscription: () => Promise.resolve(true) });
+    const before = await subscriptionOf(testDb(), { userId, provider: 'telegram:stars' });
+
+    await applyPaymentEvent(testDb(), {
+      provider: 'telegram:stars',
+      event: {
+        kind: 'refunded',
+        externalId: 'charge-месяц:возврат',
+        ref: 'месяц',
+        amount: 150,
+        currency: 'XTR',
+      },
+    });
+
+    const after = await subscriptionOf(testDb(), { userId, provider: 'telegram:stars' });
+    expect(after?.currentPeriodEnd.getTime()).toBe(before?.currentPeriodEnd.getTime());
   });
 
   it('подтверждение платежа отвечает Telegram — иначе платежа не будет', async () => {

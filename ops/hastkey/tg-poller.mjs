@@ -21,6 +21,10 @@ const ALLOWED = (
 ).split(',');
 const MAX_ATTEMPTS = 30;
 
+// Про деньги не сдаёмся: пропущенная оплата — это списание без доступа.
+const aboutMoney = (u) =>
+  Boolean(u.message?.successful_payment ?? u.message?.refunded_payment ?? u.subscription);
+
 if (!TOKEN || !SECRET) {
   console.error('нужны BOT_TOKEN и BOT_WEBHOOK_SECRET');
   process.exit(1);
@@ -51,7 +55,7 @@ function chatKey(u) {
 }
 
 async function deliver(update) {
-  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+  for (let attempt = 1; attempt <= MAX_ATTEMPTS || aboutMoney(update); attempt++) {
     try {
       const res = await fetch(TARGET, {
         method: 'POST',
@@ -79,13 +83,18 @@ async function deliver(update) {
   log(`апдейт ${update.update_id} не доставлен за ${MAX_ATTEMPTS} попыток — пропущен`);
 }
 
+// Принятые от Telegram, но ещё не отданные боту. Подтверждаем Telegram
+// только то, что бот принял: при падении опросчика остальное придёт снова.
+const pending = new Set();
 const chains = new Map();
 function enqueue(update) {
+  pending.add(update.update_id);
   const key = chatKey(update);
   const prev = chains.get(key) ?? Promise.resolve();
   const next = prev.then(() => deliver(update));
   chains.set(key, next);
   next.finally(() => {
+    pending.delete(update.update_id);
     if (chains.get(key) === next) chains.delete(key);
   });
 }
@@ -117,18 +126,21 @@ async function main() {
     }
   }
 
-  let offset = 0;
+  let next = 0;
   while (!stopping) {
     try {
       const updates = await tg(
         'getUpdates',
-        { offset, timeout: 50, allowed_updates: ALLOWED },
+        { offset: Math.min(next, ...pending), timeout: 50, allowed_updates: ALLOWED },
         65_000,
       );
-      for (const u of updates) {
-        offset = u.update_id + 1;
+      const fresh = updates.filter((u) => u.update_id >= next);
+      for (const u of fresh) {
+        next = u.update_id + 1;
         enqueue(u);
       }
+      // Неподтверждённые Telegram отдаёт сразу и снова: не крутимся вхолостую.
+      if (updates.length > 0 && fresh.length === 0) await sleep(1_000);
     } catch (err) {
       log('getUpdates:', err.cause?.code ?? err.message);
       await sleep(5_000);
