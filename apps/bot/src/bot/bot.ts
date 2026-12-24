@@ -1,10 +1,11 @@
-import { Api, Bot } from 'grammy';
+import { Api, Bot, type ApiClientOptions } from 'grammy';
 import type { UserFromGetMe } from 'grammy/types';
 import type { Logger } from 'pino';
 
 import { rememberBotReplies } from '../modules/dialog/capture.js';
 import type { DialogStore } from '../modules/dialog/dialog.store.js';
 import { quietCallbackAnswer } from './callback-answer.js';
+import { telegramClientOptions } from './proxy.js';
 import { retryOnConnectFailure } from './retry.js';
 import { tolerateSameContent } from './same-content.js';
 
@@ -53,11 +54,16 @@ function installTransport(api: Api, logger?: Logger): void {
   api.config.use(quietCallbackAnswer({ logger }));
 }
 
+function clientOf(apiRoot: string | undefined): { client?: ApiClientOptions } {
+  const client = telegramClientOptions(apiRoot);
+  return client === undefined ? {} : { client };
+}
+
 /** Экземпляр бота (задача 1.7). */
 export function createBot(token: string, options: BotOptions = {}): Bot {
   const bot = new Bot(token, {
     ...(options.botInfo === undefined ? {} : { botInfo: options.botInfo }),
-    ...(options.apiRoot === undefined ? {} : { client: { apiRoot: options.apiRoot } }),
+    ...clientOf(options.apiRoot),
   });
 
   installTransport(bot.api, options.logger);
@@ -84,10 +90,7 @@ export function createQuietApi(
   token: string,
   options: { readonly apiRoot?: string | undefined } = {},
 ): Api {
-  const api = new Api(
-    token,
-    options.apiRoot === undefined ? undefined : { apiRoot: options.apiRoot },
-  );
+  const api = new Api(token, telegramClientOptions(options.apiRoot));
   installTransport(api);
   return api;
 }

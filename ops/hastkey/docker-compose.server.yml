@@ -1,0 +1,53 @@
+# Дополнение к docker-compose.prod.yml для общего сервера 31.192.111.33.
+#
+# Кладётся на сервер как /opt/vydoh/docker-compose.server.yml; скрипты
+# ops/*.sh подхватывают его сами, если файл на месте.
+#
+# Чем этот сервер отличается от «своего» ящика, под который писался prod:
+# 1. Порты 80/443 держит nginx хозяина (на нём ещё полтора десятка сайтов),
+#    поэтому Caddy выключен, а бот слушает только 127.0.0.1:3460 —
+#    nginx проксирует туда пути из ops/hastkey/vydoh-app.ru.conf.
+# 2. Telegram с этого сервера напрямую не открывается и вебхуки сюда не
+#    доходят. Исходящие вызовы идут через HTTP-прокси TELEGRAM_PROXY, а
+#    входящие апдейты забирает опросчик tgpoll (getUpdates) и отдаёт боту
+#    на тот же /telegram/webhook с секретом — код бота не меняется.
+
+services:
+  caddy:
+    profiles: ['caddy']
+
+  bot:
+    ports:
+      - '127.0.0.1:3460:3000'
+    environment:
+      ADMIN_EVAL_DIR: /eval
+      NODE_USE_ENV_PROXY: '1'
+      HTTPS_PROXY: ${TELEGRAM_PROXY:?нужен TELEGRAM_PROXY в .env}
+      HTTP_PROXY: ${TELEGRAM_PROXY}
+      # Яндекс и Робокасса — российские, им прокси не нужен.
+      NO_PROXY: localhost,127.0.0.1,::1,postgres,redis,bot,.yandex.net,.yandexcloud.net,.yandex.ru,.robokassa.ru
+
+  tgpoll:
+    image: node:24-alpine
+    restart: unless-stopped
+    command: ['node', '/poller/tg-poller.mjs']
+    # Недоставленный апдейт (в том числе об оплате) Telegram второй раз не
+    # пришлёт: опросчику нужно время дождаться бота.
+    stop_grace_period: 3m
+    user: '1000:1000'
+    env_file: .env
+    environment:
+      NODE_USE_ENV_PROXY: '1'
+      HTTPS_PROXY: ${TELEGRAM_PROXY}
+      NO_PROXY: localhost,127.0.0.1,::1,bot
+      BOT_LOCAL_WEBHOOK: http://bot:3000/telegram/webhook
+    volumes:
+      - ./ops/hastkey:/poller:ro
+    depends_on:
+      bot:
+        condition: service_healthy
+    logging:
+      driver: json-file
+      options:
+        max-size: '10m'
+        max-file: '3'

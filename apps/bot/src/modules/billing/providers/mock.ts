@@ -51,6 +51,10 @@ export class MockPaymentProvider implements PaymentProvider {
     return this.stopped;
   }
 
+  canRenew(): boolean {
+    return this.options.autoRenews ?? true;
+  }
+
   createCheckout(params: CheckoutParams): Promise<Checkout> {
     this.checkouts.push(params);
 

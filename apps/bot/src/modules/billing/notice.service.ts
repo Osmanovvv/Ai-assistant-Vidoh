@@ -4,7 +4,7 @@ import type { Logger } from 'pino';
 import { billingInvoices, billingSubscriptions } from '../../db/schema.js';
 import type { Executor } from '../../infra/db.js';
 import type { SettingsRegistry } from '../settings/settings.repo.js';
-import { effectivePriceAt } from './price-change.service.js';
+import { renewalPriceFor } from './price-change.service.js';
 import type { PlanKind } from './provider.js';
 import { RENEWAL_CHARGED_BY, RENEWAL_LEAD_MS, type Price, type Rail } from './tariffs.js';
 
@@ -206,7 +206,8 @@ async function priceToCharge(
   const { subscription } = params;
 
   if (RENEWAL_CHARGED_BY[subscription.rail] === 'us') {
-    return await effectivePriceAt(deps.db, deps.settings, {
+    return await renewalPriceFor(deps.db, deps.settings, {
+      userId: subscription.userId,
       plan: subscription.plan,
       rail: subscription.rail,
       at: params.chargeAt,

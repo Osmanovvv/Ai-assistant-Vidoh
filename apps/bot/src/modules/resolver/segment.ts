@@ -9,7 +9,9 @@ import type { DialogTurn } from '../dialog/dialog.js';
 import { embedText } from '../embedder/embedder.service.js';
 import type { EmbeddingProvider } from '../embedder/providers/types.js';
 import type { ModelPricing } from '../metering/pricing.js';
-import { collectCandidates } from './candidates.js';
+import { collectCandidates, type Candidate } from './candidates.js';
+import { CHOICES_MAX } from '../items/choose-buttons.js';
+import { OPEN_STATUSES } from '../items/items.repo.js';
 import { reembedIfRetitled } from '../embedder/reembed.js';
 import { applyDecision, emptyChanges, type Applied, type ApplyOutcome } from './patch.js';
 import { DEFAULT_THRESHOLDS, firstNamedCandidate } from './decision.js';
@@ -173,6 +175,14 @@ export type SegmentResult =
        */
       readonly clarify?: ClarifyKind | undefined;
       /**
+       * «Сделала …» или «не надо …», а дело не узнано (заказчица,
+       * 20.11.2026): самые похожие открытые дела — конвейер спросит
+       * «какое это дело?» кнопками, а не скажет «такого дела не было».
+       */
+      readonly choices?: readonly { readonly id: string; readonly text: string }[] | undefined;
+      /** Что сделать с выбранным: закрыть или убрать. */
+      readonly closing?: 'complete' | 'cancel' | undefined;
+      /**
        * Цель не нашлась потому, что модель не ответила (панель, п. 4):
        * человеку — та же реплика, а в журнале это сбой, не непонимание.
        */
@@ -223,6 +233,50 @@ async function vectorOf(
     deps.logger?.warn({ err: error }, 'Вектор правки не посчитан, ищу без смыслового поиска');
     return undefined;
   }
+}
+
+/**
+ * Дела на выбор для «какое это дело?» (заказчица, 20.11.2026).
+ *
+ * «Я проговариваю боту, что вот это сделала, он „слушаю“ и оставляет
+ * задачу». Закрытие и отмена, для которых резолвер не нашёл дела
+ * уверенно, раньше кончались словами «такого дела у меня не было», а
+ * дела люди называют своими словами — «продукты купила» против
+ * «Проверить список продуктов» дают близость 0,39 при пороге 0,50.
+ * Теперь человеку показываются самые похожие открытые дела кнопками:
+ * выбрать одним нажатием дешевле, чем повторять фразу дословно.
+ *
+ * Только открытые и только похожие по смыслу: близость не ниже
+ * `CHOICE_SIMILARITY`. Замер в `decision.ts`: верные пары лежат на
+ * 0,31–0,52, чужая — на 0,20. Предложить заведомо чужое дело хуже, чем
+ * честно сказать «такого не было», — для поиска вручную под вопросом есть
+ * «Весь список». Порядок — по близости. Для правок (PATCH) вопроса нет.
+ */
+const CHOICE_SIMILARITY = 0.25;
+
+function closingChoices(
+  intent: Intent | undefined,
+  candidates: readonly Candidate[],
+): {
+  readonly choices?: { readonly id: string; readonly text: string }[];
+  readonly closing?: 'complete' | 'cancel';
+} {
+  if (intent !== 'COMPLETE' && intent !== 'CANCEL') return {};
+
+  const open = new Set<string>(OPEN_STATUSES);
+  const choices = candidates
+    .filter(
+      (candidate) =>
+        open.has(candidate.status) &&
+        candidate.similarity !== null &&
+        candidate.similarity >= CHOICE_SIMILARITY,
+    )
+    .sort((one, two) => (two.similarity ?? 0) - (one.similarity ?? 0))
+    .slice(0, CHOICES_MAX)
+    .map((candidate) => ({ id: candidate.id, text: candidate.text }));
+
+  if (choices.length === 0) return {};
+  return { choices, closing: intent === 'CANCEL' ? 'cancel' : 'complete' };
 }
 
 export async function resolvePatchSegment(
@@ -528,6 +582,7 @@ export async function resolvePatchSegment(
         reason: 'сказано как о сделанном или отменённом, а такой записи нет',
         said: 'absent',
         retryAfterSave: true,
+        ...closingChoices(params.intent, candidates),
       };
     }
 
@@ -559,6 +614,7 @@ export async function resolvePatchSegment(
       : {
           kind: 'parked',
           reason: `резолвер не нашёл цели: ${decision.why}`,
+          ...closingChoices(params.intent, candidates),
           ...(resolved.ok ? {} : { fault: `резолвер не ответил: ${resolved.problem ?? '?'}` }),
           // Цель могла быть названа в этой же выгрузке и ещё не
           // сохранена — конвейер попробует снова после сохранения.

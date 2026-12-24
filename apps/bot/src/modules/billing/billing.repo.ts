@@ -284,6 +284,13 @@ export async function parentPaymentFor(
         eq(billingInvoices.provider, params.provider),
         eq(billingInvoices.userId, params.userId),
         eq(billingInvoices.status, 'paid'),
+        /**
+         * Именно первый платёж серии, а не последний дочерний: этого
+         * требует Робокасса (docs.robokassa.ru/ru/recurring-payments).
+         * Без отметки продления платёж разовый, и серии у него нет.
+         */
+        eq(billingInvoices.kind, 'initial'),
+        eq(billingInvoices.autoRenew, true),
         isNotNull(billingInvoices.providerInvId),
       ),
     )

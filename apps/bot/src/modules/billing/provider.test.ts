@@ -28,6 +28,10 @@ import type { Checkout, CheckoutParams, PaymentEvent, PaymentProvider } from './
 class OneOffProvider implements PaymentProvider {
   readonly name = 'разовый:тест';
 
+  canRenew(): boolean {
+    return false;
+  }
+
   createCheckout(params: CheckoutParams): Promise<Checkout> {
     return Promise.resolve({ url: `https://разовый.тест/${params.ref}`, autoRenews: false });
   }

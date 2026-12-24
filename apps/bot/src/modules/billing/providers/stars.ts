@@ -207,6 +207,9 @@ export function createStarsProvider(deps: StarsDeps): PaymentProvider {
   return {
     name: STARS_RAIL,
 
+    // Подписка в звёздах бывает только месячной — так устроен Bot API.
+    canRenew: (plan) => plan === 'monthly',
+
     async createCheckout(params: CheckoutParams): Promise<Checkout> {
       if (params.currency !== 'XTR') {
         throw new PermanentError(`Звёзды — это XTR, а не ${params.currency}`);

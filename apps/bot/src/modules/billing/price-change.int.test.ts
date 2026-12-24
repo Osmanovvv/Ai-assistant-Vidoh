@@ -11,9 +11,10 @@ import { createLogger } from '../../infra/logger.js';
 import { testDb } from '../../test/db.js';
 import { putSetting, SettingsRegistry } from '../settings/settings.repo.js';
 import { upsertUser } from '../users/users.repo.js';
-import { createInvoice, nextInvId } from './billing.repo.js';
+import { createInvoice, nextInvId, recordRenewalConsent } from './billing.repo.js';
 import {
   effectivePriceAt,
+  renewalPriceFor,
   PRICE_CHANGE_NOTICE_MS,
   syncPriceChanges,
   type PriceChangeNotice,
@@ -201,6 +202,56 @@ describe('цена для продлений — по оферте п. 7.8', () 
         })
       )?.amountMinor,
     ).toBe(39_900);
+  });
+
+  it('согласился на сниженную цену — прежнюю, более высокую, не списываем', async () => {
+    await sync(NOW);
+    await putSetting(testDb(), { name: 'priceMonthlyRub', value: '29900' });
+    await sync(new Date(NOW.getTime() + DAY));
+    await recordRenewalConsent(testDb(), {
+      userId,
+      rail: ROBOKASSA_RAIL,
+      plan: 'monthly',
+      amountMinor: 29_900,
+      currency: 'RUB',
+      offerUrl: 'https://пример.тест/oferta',
+      period: 'P1M',
+    });
+
+    const at = new Date(NOW.getTime() + 2 * DAY);
+    const params = { userId, plan: 'monthly', rail: ROBOKASSA_RAIL, at } as const;
+
+    expect((await effectivePriceAt(testDb(), settings, params))?.amountMinor).toBe(39_900);
+    expect((await renewalPriceFor(testDb(), settings, params))?.amountMinor).toBe(29_900);
+  });
+
+  it('повышение, объявленное после согласия, списывается полностью', async () => {
+    await recordRenewalConsent(testDb(), {
+      userId,
+      rail: ROBOKASSA_RAIL,
+      plan: 'monthly',
+      amountMinor: 39_900,
+      currency: 'RUB',
+      offerUrl: 'https://пример.тест/oferta',
+      period: 'P1M',
+    });
+    const later = new Date(Date.now() + DAY);
+    await sync(new Date(Date.now() - DAY));
+    await putSetting(testDb(), { name: 'priceMonthlyRub', value: '49900' });
+    await sync(later);
+
+    const priceAt = async (at: Date) =>
+      (
+        await renewalPriceFor(testDb(), settings, {
+          userId,
+          plan: 'monthly',
+          rail: ROBOKASSA_RAIL,
+          at,
+        })
+      )?.amountMinor;
+
+    expect(await priceAt(new Date(later.getTime() + DAY))).toBe(39_900);
+    expect(await priceAt(new Date(later.getTime() + 31 * DAY))).toBe(49_900);
   });
 
   it('тариф снят (ноль в панели) — продлевать нечем, истории это не трогает', async () => {

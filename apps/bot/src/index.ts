@@ -42,6 +42,7 @@ import { createPaymentNotifier } from './modules/billing/notify.js';
 import type { PaymentProvider } from './modules/billing/provider.js';
 import type { Rail } from './modules/billing/tariffs.js';
 import { registerCardHandlers, registerPendingEditGuard } from './bot/handlers/card.js';
+import { registerChecklistHandlers } from './bot/handlers/checklist.js';
 import { effectiveLimits, SettingsRegistry } from './modules/settings/settings.repo.js';
 import { TextsRegistry } from './texts/registry.js';
 import { runCloseBatchJob } from './modules/pipeline/close-job.js';
@@ -466,7 +467,9 @@ async function main(): Promise<void> {
           password2: rkSecond,
           algo: env.RK_HASH_ALGO,
           isTest: env.RK_IS_TEST,
-          recurringApproved: env.RK_RECURRING,
+          // Списывать без предупреждения нельзя (оферта п. 7.4.1), а оно
+          // уходит только вместе с напоминаниями.
+          recurringApproved: env.RK_RECURRING && env.REMINDERS,
           logger,
         }
       : undefined;
@@ -487,6 +490,8 @@ async function main(): Promise<void> {
 
   if (robokassaDeps === undefined) {
     logger.info('Робокасса выключена: не заданы RK_* — это нормально до согласования магазина');
+  } else if (env.RK_RECURRING && !env.REMINDERS) {
+    logger.error('RK_RECURRING=on при REMINDERS=off: автосписания выключены, предупреждать некому');
   } else if (!env.RK_RECURRING) {
     logger.warn(
       'Дочерние списания Робокассы не согласованы (RK_RECURRING=off): ' +
@@ -1049,6 +1054,8 @@ async function main(): Promise<void> {
     },
   });
   registerCardHandlers(bot, { db, logger, topics: topicGateway }, MENU_ACTION.root);
+  // Галочки «Отметить сделанное» и ответ на «какое это дело?» (20.11.2026).
+  registerChecklistHandlers(bot, { db, logger, topics: topicGateway }, MENU_ACTION.root);
 
   // §7.3: откат любого автоматического решения — за один тап, и
   // уточняющий вопрос с двумя кнопками. Резолвер к конвейеру ещё не
@@ -1324,7 +1331,7 @@ async function main(): Promise<void> {
    * равно обещал бы разовый платёж — ему и обещать нечего.
    */
   const stopRenewals =
-    robokassaDeps !== undefined && env.RK_RECURRING
+    robokassaDeps?.recurringApproved === true
       ? startRenewals({
           db,
           logger,

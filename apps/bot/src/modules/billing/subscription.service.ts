@@ -765,7 +765,19 @@ async function applyInside(
    * его же подписке бессмысленно.
    */
   const from = subscription === undefined ? now : renewFrom(subscription.currentPeriodEnd, now);
-  const paidUntil = event.paidUntil ?? periodEndAfter(from, invoice.plan);
+  const ownEnd = periodEndAfter(from, invoice.plan);
+
+  /**
+   * Но оплаченное раньше не сгорает: Telegram знает срок своей подписки, а
+   * не наш год, купленный отдельно. Месяц, пришедший поверх года,
+   * прибавляется к нему, а не обрезает его до месяца.
+   */
+  const paidUntil =
+    event.paidUntil === undefined ||
+    (subscription !== undefined &&
+      event.paidUntil.getTime() < subscription.currentPeriodEnd.getTime())
+      ? ownEnd
+      : event.paidUntil;
 
   /**
    * Фактический номер счёта берётся из идентификатора платежа.

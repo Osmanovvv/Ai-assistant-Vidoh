@@ -1,9 +1,10 @@
+import { eq } from 'drizzle-orm';
 import type { Bot, Context } from 'grammy';
 import type { InlineKeyboardMarkup } from 'grammy/types';
 import type { Logger } from 'pino';
 
 import type { Database } from '../../infra/db.js';
-import type { BillingSubscription } from '../../db/schema.js';
+import { billingSubscriptions, type BillingSubscription } from '../../db/schema.js';
 import {
   attachRenewalConsentInvoice,
   invoiceByRef,
@@ -22,6 +23,7 @@ import type { PaymentProvider, PlanKind } from '../../modules/billing/provider.j
 import { readStarsEvent } from '../../modules/billing/providers/stars.js';
 import { applyPaymentEvent, cancelRenewal } from '../../modules/billing/subscription.service.js';
 import {
+  periodWord,
   firstRenewalChargeAt,
   PLANS,
   priceOf,
@@ -69,7 +71,7 @@ export const BILLING_ACTION = {
   /** `pay:b:<код рельса>:<тариф>` — купить. */
   buyPrefix: 'pay:b:',
   /**
-   * `pay:c:<код рельса>:<0|1>` — переключить согласие на автосписания
+   * `pay:c:<код рельса>:<тариф>:<0|1>` — переключить согласие на автосписания
    * (§14, оферта п. 2.3 и 7.2). Число — состояние, в которое перейти.
    *
    * Состояние живёт в самой кнопке, а не в базе: у переключателя нет
@@ -78,7 +80,11 @@ export const BILLING_ACTION = {
    * видит на экране. Согласие становится фактом только вместе со счётом.
    */
   consentPrefix: 'pay:c:',
-  /** `pay:go:<код рельса>:<0|1>` — к оплате месяца с согласием или без. */
+  /**
+   * `pay:go:<код рельса>:<тариф>:<0|1>` — к оплате с согласием или без.
+   *
+   * Кнопки до 25.12.2026 тарифа не несли: без него это месяц.
+   */
   goPrefix: 'pay:go:',
   cancel: 'pay:stop',
   /** Спросить промокод словами (§14, задача 4.4). */
@@ -333,7 +339,7 @@ async function sendCheckout(
 }
 
 /**
- * Экран согласия на автосписания перед оплатой месяца (§14; оферта
+ * Экран согласия на автосписания перед оплатой тарифа (§14; оферта
  * п. 2.3, 7.2; требование Робокассы к форме оплаты).
  *
  * **Отметка не проставлена заранее, и это условие, а не вкус.** Робокасса
@@ -347,8 +353,9 @@ async function sendCheckout(
  * другую — ровно то, что письмо Робокассы называет «автопродлением без
  * уведомления».
  *
- * Годовой тариф и промо-счёт сюда не попадают: они разовые по
- * устройству, и спрашивать согласие на списания, которых не будет,
+ * Сюда попадает только то, что рельс умеет продлевать (`canRenew`): год
+ * за звёзды, промо-счёт и рубли до согласования автосписаний разовые, и
+ * спрашивать согласие на списания, которых не будет,
  * значило бы пугать.
  */
 async function consentView(
@@ -356,6 +363,7 @@ async function consentView(
   params: {
     readonly userId: string;
     readonly rail: Rail;
+    readonly plan: PlanKind;
     readonly consented: boolean;
     readonly texts: TextProfile;
   },
@@ -364,18 +372,23 @@ async function consentView(
   | { readonly ok: false }
 > {
   const { texts } = params;
-  const price = await priceOf(deps.settings, { plan: 'monthly', rail: params.rail });
+  const price = await priceOf(deps.settings, { plan: params.plan, rail: params.rail });
 
   if (price === undefined) return { ok: false };
 
   const now = new Date();
-  const live = liveOne(await subscriptionsOf(deps.db, params.userId), now.getTime());
+  // Только свой рельс: приём оплаты продлевает срок именно его подписки.
+  const live = liveOne(
+    (await subscriptionsOf(deps.db, params.userId)).filter((one) => one.provider === params.rail),
+    now.getTime(),
+  );
   const firstCharge = firstRenewalChargeAt({
+    plan: params.plan,
     now,
     ...(live === undefined ? {} : { currentPeriodEnd: live.currentPeriodEnd }),
   });
 
-  const code = CODE_OF_RAIL[params.rail];
+  const target = `${CODE_OF_RAIL[params.rail]}:${params.plan}`;
   const flag = params.consented ? '1' : '0';
 
   // Оговорка про иностранные карты — только на экране карты (п. 7.10).
@@ -388,7 +401,7 @@ async function consentView(
 
   return {
     ok: true,
-    text: `${texts.billing.consentScreen(priceText(price), untilText(firstCharge))}
+    text: `${texts.billing.consentScreen(priceText(price), untilText(firstCharge), periodWord(params.plan))}
 
 ${foreign}${params.consented ? texts.billing.consentOn : texts.billing.consentOff}`,
     keyboard: {
@@ -397,13 +410,13 @@ ${foreign}${params.consented ? texts.billing.consentOn : texts.billing.consentOf
           {
             text: params.consented ? texts.billing.buttonConsentOn : texts.billing.buttonConsentOff,
             // Нажатие переводит в противоположное состояние.
-            callback_data: `${BILLING_ACTION.consentPrefix}${code}:${params.consented ? '0' : '1'}`,
+            callback_data: `${BILLING_ACTION.consentPrefix}${target}:${params.consented ? '0' : '1'}`,
           },
         ],
         [
           {
             text: texts.billing.buttonPay,
-            callback_data: `${BILLING_ACTION.goPrefix}${code}:${flag}`,
+            callback_data: `${BILLING_ACTION.goPrefix}${target}:${flag}`,
           },
         ],
         [{ text: texts.billing.buttonOffer, url: deps.offerUrl }],
@@ -566,6 +579,19 @@ export function createPromoConsumer(deps: BillingHandlerDeps) {
   };
 }
 
+/** Что выбрано кнопкой экрана согласия: рельс, тариф, отметка. */
+function choiceOf(match: string | RegExpMatchArray): {
+  readonly code: string | undefined;
+  readonly plan: PlanKind;
+  readonly consented: boolean;
+} {
+  return {
+    code: match[1],
+    plan: match[2] === 'yearly' ? 'yearly' : 'monthly',
+    consented: match[3] === '1',
+  };
+}
+
 export function registerBillingHandlers(bot: Bot, deps: BillingHandlerDeps): void {
   bot.callbackQuery(BILLING_ACTION.open, async (ctx) => {
     await ctx.answerCallbackQuery();
@@ -590,20 +616,27 @@ export function registerBillingHandlers(bot: Bot, deps: BillingHandlerDeps): voi
 
       const texts = await textsOf(deps, user.id);
 
-      const [code, plan] = ctx.callbackQuery.data.slice(BILLING_ACTION.buyPrefix.length).split(':');
+      const [code, kind] = ctx.callbackQuery.data.slice(BILLING_ACTION.buyPrefix.length).split(':');
+      const plan: PlanKind = kind === 'yearly' ? 'yearly' : 'monthly';
 
       const rail = code === undefined ? undefined : RAIL_OF_CODE.get(code);
       const provider = rail === undefined ? undefined : deps.providers[rail];
 
-      if (rail === undefined || provider === undefined || plan === undefined) {
+      if (rail === undefined || provider === undefined) {
         // Кнопка из старого сообщения, а рельс с тех пор выключили.
         await ctx.reply(texts.billing.checkoutFailed);
         return;
       }
 
-      if (plan === 'monthly') {
-        // Месяц умеет продлеваться — значит сперва согласие, потом счёт.
-        const view = await consentView(deps, { userId: user.id, rail, consented: false, texts });
+      if (provider.canRenew(plan)) {
+        // Тариф умеет продлеваться — значит сперва согласие, потом счёт.
+        const view = await consentView(deps, {
+          userId: user.id,
+          rail,
+          plan,
+          consented: false,
+          texts,
+        });
 
         await ctx.reply(view.ok ? view.text : texts.billing.noPrice, {
           ...(view.ok ? { reply_markup: view.keyboard } : {}),
@@ -614,16 +647,17 @@ export function registerBillingHandlers(bot: Bot, deps: BillingHandlerDeps): voi
       await sendCheckout(deps, ctx, {
         userId: user.id,
         tgId: ctx.from.id,
-        plan: 'yearly',
+        plan,
         rail,
         provider,
         texts,
+        renewable: false,
       });
     },
   );
 
   bot.callbackQuery(
-    new RegExp(`^${BILLING_ACTION.consentPrefix}([a-z]):([01])$`, 'u'),
+    new RegExp(`^${BILLING_ACTION.consentPrefix}([a-z]):(?:(monthly|yearly):)?([01])$`, 'u'),
     async (ctx) => {
       await ctx.answerCallbackQuery();
 
@@ -631,20 +665,36 @@ export function registerBillingHandlers(bot: Bot, deps: BillingHandlerDeps): voi
       if (user === undefined) return;
 
       const texts = await textsOf(deps, user.id);
-      const [code, flag] = ctx.callbackQuery.data
-        .slice(BILLING_ACTION.consentPrefix.length)
-        .split(':');
+      const { code, plan, consented } = choiceOf(ctx.match);
       const rail = code === undefined ? undefined : RAIL_OF_CODE.get(code);
 
-      if (rail === undefined || deps.providers[rail] === undefined) {
+      const provider = rail === undefined ? undefined : deps.providers[rail];
+
+      if (rail === undefined || provider === undefined) {
         await ctx.reply(texts.billing.checkoutFailed);
+        return;
+      }
+
+      if (!provider.canRenew(plan)) {
+        // Кнопка прежних времён: рельс этот тариф не продлевает, и экран
+        // с датой списания обещал бы то, чего не будет.
+        await sendCheckout(deps, ctx, {
+          userId: user.id,
+          tgId: ctx.from.id,
+          plan,
+          rail,
+          provider,
+          texts,
+          renewable: false,
+        });
         return;
       }
 
       const view = await consentView(deps, {
         userId: user.id,
         rail,
-        consented: flag === '1',
+        plan,
+        consented,
         texts,
       });
 
@@ -662,61 +712,63 @@ export function registerBillingHandlers(bot: Bot, deps: BillingHandlerDeps): voi
     },
   );
 
-  bot.callbackQuery(new RegExp(`^${BILLING_ACTION.goPrefix}([a-z]):([01])$`, 'u'), async (ctx) => {
-    await ctx.answerCallbackQuery();
+  bot.callbackQuery(
+    new RegExp(`^${BILLING_ACTION.goPrefix}([a-z]):(?:(monthly|yearly):)?([01])$`, 'u'),
+    async (ctx) => {
+      await ctx.answerCallbackQuery();
 
-    const user = await findByTgId(deps.db, ctx.from.id);
-    if (user === undefined) return;
+      const user = await findByTgId(deps.db, ctx.from.id);
+      if (user === undefined) return;
 
-    const texts = await textsOf(deps, user.id);
-    const [code, flag] = ctx.callbackQuery.data.slice(BILLING_ACTION.goPrefix.length).split(':');
-    const rail = code === undefined ? undefined : RAIL_OF_CODE.get(code);
-    const provider = rail === undefined ? undefined : deps.providers[rail];
+      const texts = await textsOf(deps, user.id);
+      const { code, plan, consented: agreed } = choiceOf(ctx.match);
+      const rail = code === undefined ? undefined : RAIL_OF_CODE.get(code);
+      const provider = rail === undefined ? undefined : deps.providers[rail];
 
-    if (rail === undefined || provider === undefined) {
-      await ctx.reply(texts.billing.checkoutFailed);
-      return;
-    }
+      if (rail === undefined || provider === undefined) {
+        await ctx.reply(texts.billing.checkoutFailed);
+        return;
+      }
 
-    // Решение человека едет в кнопке: «1» — согласился на автосписания.
-    const consented = flag === '1';
+      // Решение человека едет в кнопке: «1» — согласился на автосписания.
+      const consented = agreed && provider.canRenew(plan);
 
-    /**
-     * Согласие записывается **до** счёта (оферта п. 7.2.2).
-     *
-     * Провайдер может отказать, и счёта не будет, — а согласие уже дано,
-     * и Робокасса требует хранить его историю. Сумма и валюта берутся те
-     * же, что человек видел на экране: цена тарифа на этом рельсе сейчас.
-     * Нет цены — нет и экрана, значит и согласия быть не могло.
-     */
-    const price = consented ? await priceOf(deps.settings, { plan: 'monthly', rail }) : undefined;
+      /**
+       * Согласие записывается **до** счёта (оферта п. 7.2.2).
+       *
+       * Провайдер может отказать, и счёта не будет, — а согласие уже дано,
+       * и Робокасса требует хранить его историю. Сумма и валюта берутся те
+       * же, что человек видел на экране: цена тарифа на этом рельсе сейчас.
+       * Нет цены — нет и экрана, значит и согласия быть не могло.
+       */
+      const price = consented ? await priceOf(deps.settings, { plan, rail }) : undefined;
 
-    const consentId =
-      price === undefined
-        ? undefined
-        : await recordRenewalConsent(deps.db, {
-            userId: user.id,
-            rail,
-            plan: 'monthly',
-            amountMinor: price.amountMinor,
-            currency: price.currency,
-            offerUrl: deps.offerUrl,
-            offerEdition: deps.offerEdition,
-            // Месяц с автопродлением — единственный периодический тариф.
-            period: 'P1M',
-          });
+      const consentId =
+        price === undefined
+          ? undefined
+          : await recordRenewalConsent(deps.db, {
+              userId: user.id,
+              rail,
+              plan,
+              amountMinor: price.amountMinor,
+              currency: price.currency,
+              offerUrl: deps.offerUrl,
+              offerEdition: deps.offerEdition,
+              period: plan === 'monthly' ? 'P1M' : 'P1Y',
+            });
 
-    await sendCheckout(deps, ctx, {
-      userId: user.id,
-      tgId: ctx.from.id,
-      plan: 'monthly',
-      rail,
-      provider,
-      texts,
-      renewable: consented,
-      ...(consentId === undefined ? {} : { consentId }),
-    });
-  });
+      await sendCheckout(deps, ctx, {
+        userId: user.id,
+        tgId: ctx.from.id,
+        plan,
+        rail,
+        provider,
+        texts,
+        renewable: consented,
+        ...(consentId === undefined ? {} : { consentId }),
+      });
+    },
+  );
 
   bot.callbackQuery(BILLING_ACTION.cancel, async (ctx) => {
     await ctx.answerCallbackQuery();
@@ -914,6 +966,41 @@ export function registerBillingHandlers(bot: Bot, deps: BillingHandlerDeps): voi
   });
 
   /**
+   * Новая покупка звёздами заменяет прежнюю звёздную подписку.
+   *
+   * Telegram о замене не знает: без отмены он списывал бы месяц и у того,
+   * кто купил год. Не вышло отменить — продление у нас остаётся
+   * включённым: так экран говорит правду, а кнопка отмены работает.
+   */
+  const stopReplaced = async (
+    before: BillingSubscription | undefined,
+    tgId: number,
+    newRef: string | undefined,
+  ): Promise<void> => {
+    const oldRef = before?.subscriptionRef;
+    if (before?.autoRenew !== true || oldRef == null || oldRef === newRef) return;
+
+    try {
+      const provider = deps.providers['telegram:stars'];
+      if (provider === undefined) throw new Error('рельс звёзд выключен');
+
+      await provider.stopRenewal({ tgId, subscriptionRef: oldRef });
+    } catch (error) {
+      deps.logger.error(
+        { err: error, userId: before.userId, subscriptionRef: oldRef },
+        'Прежняя подписка в звёздах не отменилась после новой покупки: отменить руками',
+      );
+
+      if (newRef === undefined) {
+        await deps.db
+          .update(billingSubscriptions)
+          .set({ autoRenew: true, subscriptionRef: oldRef })
+          .where(eq(billingSubscriptions.id, before.id));
+      }
+    }
+  };
+
+  /**
    * Оплата звёздами: и первая, и продление, — приходит сюда.
    *
    * Продление Telegram делает сам и присылает такое же служебное
@@ -975,6 +1062,15 @@ export function registerBillingHandlers(bot: Bot, deps: BillingHandlerDeps): voi
       );
     }
 
+    // Прежняя подписка — до приёма оплаты: он перепишет её строку.
+    const payer = await findByTgId(deps.db, tgId);
+    const before =
+      payer === undefined
+        ? undefined
+        : (await subscriptionsOf(deps.db, payer.id)).find(
+            (one) => one.provider === 'telegram:stars',
+          );
+
     const applied = await applyPaymentEvent(deps.db, {
       provider: 'telegram:stars',
       event,
@@ -1032,6 +1128,10 @@ export function registerBillingHandlers(bot: Bot, deps: BillingHandlerDeps): voi
 
     const user = await findByTgId(deps.db, tgId);
     const texts = await textsOf(deps, user?.id);
+
+    if (applied.kind === 'applied' && event.kind === 'paid' && !event.renewal) {
+      await stopReplaced(before, tgId, event.subscriptionRef);
+    }
 
     if (applied.kind === 'applied') {
       await say(texts.billing.paid(untilText(applied.paidUntil)));

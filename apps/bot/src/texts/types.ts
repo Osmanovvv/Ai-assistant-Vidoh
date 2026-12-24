@@ -292,6 +292,33 @@ export interface TextProfile {
   };
 
   /** Карточка записи по §12.2: заголовок, тема, срок, статус, кнопки. */
+  /**
+   * Экран «Отметить сделанное» и вопрос «Какое дело закрыть?»
+   * (заказчица, 20.11.2026): галочки вместо угадывания по словам.
+   */
+  readonly checklist: {
+    /** Кнопка в меню и под списком «Мои дела». */
+    readonly button: string;
+    readonly title: string;
+    /** Сколько отмечено сегодня — строкой под заголовком. */
+    readonly doneToday: (count: string) => string;
+    readonly empty: string;
+    readonly buttonFinish: string;
+    readonly finished: (count: string) => string;
+    readonly finishedNone: string;
+    /** Всплывающая подсказка после снятой галочки. */
+    readonly unchecked: string;
+    /** Галочку снять нельзя: дело с тех пор меняли ещё раз. */
+    readonly uncheckRefused: string;
+    readonly tasksCount: (count: number) => string;
+    /** «сделала …», а дела бот не узнал: вопрос и кнопки дел. */
+    readonly whichDone: (said: string) => string;
+    readonly whichCancel: (said: string) => string;
+    readonly buttonNone: string;
+    readonly buttonAll: string;
+    readonly noneChosen: string;
+  };
+
   readonly card: {
     readonly topicLabel: string;
     readonly deadlineLabel: string;
@@ -1086,7 +1113,7 @@ export interface TextProfile {
      */
     readonly linkSent: (note: string) => string;
     /**
-     * Экран согласия на автосписания перед оплатой месяца (§14, оферта
+     * Экран согласия на автосписания перед оплатой тарифа (§14, оферта
      * п. 2.3 и 7.2; требование Робокассы к форме оплаты).
      *
      * Сумма, периодичность и дата первого списания — до оплаты, а не
@@ -1095,7 +1122,7 @@ export interface TextProfile {
      * не проставлена заранее, и это должно быть понятно, а не выглядеть
      * забытой галочкой.
      */
-    readonly consentScreen: (price: string, firstCharge: string) => string;
+    readonly consentScreen: (price: string, firstCharge: string, period: string) => string;
     /** Строка согласия в тексте экрана: пустой квадрат и отмеченный. */
     readonly consentOff: string;
     readonly consentOn: string;
@@ -1136,9 +1163,14 @@ export interface TextProfile {
      * За несколько дней до автосписания (оферта п. 7.4.1): сумма и дата.
      * Под сообщением — кнопка «Отключить продление».
      */
-    readonly renewalAhead: (price: string, chargeDay: string) => string;
+    readonly renewalAhead: (price: string, chargeDay: string, period: string) => string;
     /** Новая цена для действующих подписок (п. 7.8.2): прежняя, новая, с какого дня. */
-    readonly priceChange: (oldPrice: string, newPrice: string, fromDay: string) => string;
+    readonly priceChange: (
+      oldPrice: string,
+      newPrice: string,
+      fromDay: string,
+      period: string,
+    ) => string;
 
     // ── Промокоды (§14, задача 4.4) ───────────────────────────────────
     /** Кнопка «у меня есть промокод». */

@@ -16,7 +16,7 @@ import type { PaymentProvider } from './provider.js';
 import { applyPaymentEvent } from './subscription.service.js';
 import type { SettingsRegistry } from '../settings/settings.repo.js';
 import {
-  effectivePriceAt,
+  renewalPriceFor,
   syncPriceChanges,
   type PriceChangeNotice,
 } from './price-change.service.js';
@@ -140,7 +140,8 @@ export async function runRenewals(deps: RenewalDeps): Promise<RenewalRound> {
      * (`effectivePriceAt`): новая цена вступает через 30 дней после
      * предупреждения (оферта п. 7.8), до того списывается прежняя.
      */
-    const price = await effectivePriceAt(deps.db, deps.settings, {
+    const price = await renewalPriceFor(deps.db, deps.settings, {
+      userId: subscription.userId,
       plan: subscription.plan,
       rail: ROBOKASSA_RAIL,
       at: now,

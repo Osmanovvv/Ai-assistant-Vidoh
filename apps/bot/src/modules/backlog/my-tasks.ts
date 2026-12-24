@@ -1,6 +1,7 @@
 import type { Item } from '../../db/schema.js';
 import type { TextProfile } from '../../texts/types.js';
 import { aboutLine } from './day-list.js';
+import { CHECKLIST_ACTION } from '../items/checklist-actions.js';
 import { withCapital } from '../items/item-text.js';
 import type { StatusButton } from '../presenter/status.service.js';
 import { ANSWER_ACTION } from '../presenter/presenter.service.js';
@@ -174,6 +175,8 @@ function mainButtons(texts: TextProfile): StatusButton[] {
   return [
     { ...PICK, label: texts.answer.buttonPick },
     { label: texts.backlog.buttonAddMore, action: ANSWER_ACTION.add },
+    // Отметить сделанное — прямо из списка (заказчица, 20.11.2026).
+    { label: texts.checklist.button, action: CHECKLIST_ACTION.openNew },
   ];
 }
 
@@ -321,6 +324,7 @@ export function pageOf(
         ]
       : []),
     { ...PICK, label: texts.answer.buttonPick },
+    { label: texts.checklist.button, action: CHECKLIST_ACTION.openNew },
   ];
 
   return { index, text: lines.join('\n'), buttons };

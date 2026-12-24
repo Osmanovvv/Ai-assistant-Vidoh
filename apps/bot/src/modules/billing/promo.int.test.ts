@@ -50,6 +50,7 @@ function fakeProvider(name: 'robokassa:smz' | 'telegram:stars'): PaymentProvider
   return {
     name,
     asked,
+    canRenew: (plan) => plan === 'monthly',
     createCheckout: (request) => {
       asked.push({ amount: request.amount, renewable: request.renewable });
 

@@ -131,6 +131,7 @@ import { isQuickAdd } from '../presenter/quick-add.js';
 import { reembedIfRetitled } from '../embedder/reembed.js';
 import { revertRevision } from '../resolver/revisions.repo.js';
 import { layoutMyTasks, renderMyTasks, SINGLE_LIMIT } from '../backlog/my-tasks.js';
+import { chooseButtons, clipText } from '../items/choose-buttons.js';
 import { topicsFor } from '../topics/topics.repo.js';
 import { topicByThread } from '../topics/topics.service.js';
 import { looksLikeHelpRequest, looksLikeUndoRequest } from './bot-words.js';
@@ -2082,6 +2083,31 @@ export function createDumpHandler(deps: DumpHandlerDeps): BatchHandler {
         outcome.said === 'unchanged' &&
         outcome.timeUnclear === undefined &&
         outcome.noTimeToShift !== true;
+      /**
+       * «Сделала …» без узнанного дела — вопрос с кнопками дел (заказчица,
+       * 20.11.2026), а не «такого дела у меня не было». Один вопрос на
+       * обмен (§13.9): если он уже задан, — прежняя строка.
+       */
+      if (outcome.choices !== undefined && outcome.choices.length > 0 && !happened.asked) {
+        happened.asked = true;
+        happened.said = true;
+        await saveDraft(db, {
+          userId: batch.userId,
+          batchId: batch.id,
+          text: segment.text,
+          reason: outcome.reason,
+        });
+        const closing = outcome.closing ?? 'complete';
+        // Длинная голосовая в кавычках была бы стеной: хватит начала фразы.
+        const said = clipText(segment.text.trim().replace(/[.!?…]+$/u, ''), 80);
+        await tell(
+          closing === 'cancel'
+            ? texts.checklist.whichCancel(said)
+            : texts.checklist.whichDone(said),
+          chooseButtons(outcome.choices, closing, texts),
+        );
+        return;
+      }
       if (outcome.said === 'absent') absentSaid.push(segment.text);
       sayParked(
         parkedLine(outcome.said, outcome.timeUnclear, outcome.noTimeToShift),
