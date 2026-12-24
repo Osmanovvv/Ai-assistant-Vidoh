@@ -7862,12 +7862,25 @@ describe('выполнение и отмена голосом (§21 п.8, зад
      */
     const prompts = await seedPrompts();
     const { sender, all, buttons } = recordingSender();
+    // Время задано явно: порядок дел — порядок добавления, а вставки в одну
+    // миллисекунду его не задают.
+    let saidAt = Date.now() - 60_000;
     for (const [text, topic] of [
       ['Съездить в офис и распечатать документы', 'работа'],
       ['Отправить Антоновой документы', 'работа'],
       ['Заказать цветы', 'покупки'],
     ] as const) {
-      await testDb().insert(items).values({ userId, text, type: 'TASK', priority: 'SOON', topic });
+      saidAt += 1_000;
+      await testDb()
+        .insert(items)
+        .values({
+          userId,
+          text,
+          type: 'TASK',
+          priority: 'SOON',
+          topic,
+          createdAt: new Date(saidAt),
+        });
     }
 
     await queuedBatchOf([{ kind: 'text', text: 'Покажи мои дела', offsetMs: 0 }]);
