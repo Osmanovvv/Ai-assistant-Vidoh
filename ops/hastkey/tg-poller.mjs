@@ -132,7 +132,10 @@ for (const sig of ['SIGTERM', 'SIGINT']) {
   process.on(sig, async () => {
     stopping = true;
     log('останавливаюсь, дожидаюсь передачи');
-    await Promise.allSettled([...chains.values(), ...stuck]);
+    // По кругу: пока ждём очередь чата, из неё может выпасть застрявшая оплата.
+    while (chains.size + stuck.size > 0) {
+      await Promise.allSettled([...chains.values(), ...stuck]);
+    }
     // Подтвердить отданное, чтобы новый опросчик не получил его ещё раз.
     try {
       await tg('getUpdates', { offset: Math.min(next, ...pending), limit: 1, timeout: 0 }, 5_000);
