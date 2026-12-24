@@ -1164,6 +1164,15 @@ describe('оплата звёздами приходит апдейтом', () =
     expect(buttonsOf(sent(calls)[0])[0]?.callback_data).toBe(BILLING_ACTION.cancel);
   });
 
+  it('продление не прошло — заплатить снова можно', async () => {
+    await starsInvoice('счёт');
+    await liveStars(true);
+    await testDb().update(billingSubscriptions).set({ status: 'past_due' });
+    await testDb().update(billingInvoices).set({ autoRenew: false });
+
+    expect((await preCheckout(TG_ID))?.payload['ok']).toBe(true);
+  });
+
   it('срок оплачен, продление отключено — месяц продаётся разовым', async () => {
     await putSetting(testDb(), { name: 'priceMonthlyStars', value: '229' });
     await liveStars(false);
@@ -1202,7 +1211,11 @@ describe('оплата звёздами приходит апдейтом', () =
     });
 
     const after = await subscriptionOf(testDb(), { userId, provider: 'telegram:stars' });
-    expect(after?.currentPeriodEnd.getTime()).toBe(before?.currentPeriodEnd.getTime());
+    // Вычтен только возвращённый месяц, год цел.
+    const cut =
+      (before?.currentPeriodEnd.getTime() ?? 0) - (after?.currentPeriodEnd.getTime() ?? 0);
+    expect(cut).toBeGreaterThan(27 * 24 * 3_600_000);
+    expect(cut).toBeLessThan(32 * 24 * 3_600_000);
   });
 
   it('подтверждение платежа отвечает Telegram — иначе платежа не будет', async () => {

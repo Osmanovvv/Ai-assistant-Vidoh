@@ -62,9 +62,10 @@ sshx "test -f $REMOTE_DIR/.env" \
 # Общий ли это сервер. Спрашивается один раз и словом: `ssh test -f` не
 # отличает «файла нет» от обрыва связи, а ошибка здесь поставила бы
 # расписание, которое чистит журналы чужих контейнеров.
-SHARED_SERVER=$(sshx "if [ -e $REMOTE_DIR/docker-compose.server.yml ] || [ -L $REMOTE_DIR/docker-compose.server.yml ]; then echo yes; else echo no; fi") || true
+SHARED_SERVER=$(sshx "if [ -f $REMOTE_DIR/docker-compose.server.yml ]; then echo yes; elif [ -L $REMOTE_DIR/docker-compose.server.yml ]; then echo broken; else echo no; fi") || true
 case "$SHARED_SERVER" in
   yes | no) ;;
+  broken) fail "docker-compose.server.yml на сервере ведёт в никуда" ;;
   *) fail "не удалось узнать, общий ли это сервер" ;;
 esac
 

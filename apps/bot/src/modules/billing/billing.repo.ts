@@ -314,7 +314,8 @@ export async function parentPaymentFor(
 /**
  * Есть ли покупка новее этой: тогда события старой её не касаются.
  *
- * Отсчёт — от первого счёта с этой меткой: продления Telegram заводят
+ * Отсчёт — от первой оплаты с этой меткой, а не от выставления (старый
+ * счёт могли оплатить позже нового): продления Telegram заводят
  * строки с той же меткой, и последняя из них может быть моложе покупки.
  */
 export async function supersededBy(
@@ -324,14 +325,18 @@ export async function supersededBy(
   if (invoice.userId === null) return false;
 
   const [first] = await db
-    .select({ createdAt: billingInvoices.createdAt })
+    .select({ paidAt: billingInvoices.paidAt })
     .from(billingInvoices)
     .where(
-      and(eq(billingInvoices.provider, invoice.provider), eq(billingInvoices.ref, invoice.ref)),
+      and(
+        eq(billingInvoices.provider, invoice.provider),
+        eq(billingInvoices.ref, invoice.ref),
+        isNotNull(billingInvoices.paidAt),
+      ),
     )
-    .orderBy(billingInvoices.createdAt)
+    .orderBy(billingInvoices.paidAt)
     .limit(1);
-  if (first === undefined) return false;
+  if (first?.paidAt == null) return false;
 
   const [newer] = await db
     .select({ id: billingInvoices.id })
@@ -343,7 +348,7 @@ export async function supersededBy(
         eq(billingInvoices.kind, 'initial'),
         eq(billingInvoices.status, 'paid'),
         ne(billingInvoices.ref, invoice.ref),
-        gt(billingInvoices.createdAt, first.createdAt),
+        gt(billingInvoices.paidAt, first.paidAt),
       ),
     )
     .limit(1);
@@ -803,6 +808,27 @@ export async function endPeriodNow(
       currentPeriodEnd: params.now,
       updatedAt: params.now,
     })
+    .where(
+      and(
+        eq(billingSubscriptions.userId, params.userId),
+        eq(billingSubscriptions.provider, params.provider),
+      ),
+    );
+}
+
+/** Укоротить оплаченный срок до даты — возврат одной из нескольких покупок. */
+export async function shortenPeriod(
+  db: Executor,
+  params: {
+    readonly userId: string;
+    readonly provider: Rail;
+    readonly end: Date;
+    readonly now: Date;
+  },
+): Promise<void> {
+  await db
+    .update(billingSubscriptions)
+    .set({ currentPeriodEnd: params.end, updatedAt: params.now })
     .where(
       and(
         eq(billingSubscriptions.userId, params.userId),

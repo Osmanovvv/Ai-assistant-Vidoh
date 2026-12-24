@@ -177,15 +177,17 @@ export async function runRenewals(deps: RenewalDeps): Promise<RenewalRound> {
     }
 
     /**
-     * Без предупреждения не списываем (оферта п. 7.4.1). Не дошло —
-     * проход предупреждений повторит в течение часа, и спишется следом.
+     * Без предупреждения не списываем (оферта п. 7.4.1): это обычная
+     * неудача продления — человеку скажут и предложат заплатить самому,
+     * доступ живёт до конца оплаченного.
      */
     if (subscription.renewalNoticedFor?.getTime() !== subscription.currentPeriodEnd.getTime()) {
       deps.logger.warn(
         { userId: subscription.userId },
-        'Списание отложено: человек не предупреждён',
+        'Продление не списано: человек не предупреждён',
       );
-      skipped += 1;
+      await giveUp(deps, { subscription, now });
+      failed += 1;
       continue;
     }
 

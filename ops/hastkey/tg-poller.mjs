@@ -54,8 +54,9 @@ function chatKey(u) {
   return String(chat ?? from ?? 'other');
 }
 
-async function deliver(update) {
-  for (let attempt = 1; attempt <= MAX_ATTEMPTS || aboutMoney(update); attempt++) {
+/** Отдать боту. `true` — принял, `false` — попытки с `from` по `to` кончились. */
+async function deliver(update, from = 1, to = MAX_ATTEMPTS) {
+  for (let attempt = from; attempt <= to; attempt++) {
     try {
       const res = await fetch(TARGET, {
         method: 'POST',
@@ -69,7 +70,7 @@ async function deliver(update) {
         // Только тип и номер: текст человека в журнал не пишется.
         const kind = Object.keys(update).find((k) => k !== 'update_id');
         log(`апдейт ${update.update_id} (${kind}) → бот ${res.status}`);
-        return;
+        return true;
       }
       if (res.status === 401) log('бот отверг секрет (401): BOT_WEBHOOK_SECRET не совпадает');
       else log(`апдейт ${update.update_id}: бот ответил ${res.status}, попытка ${attempt}`);
@@ -80,22 +81,37 @@ async function deliver(update) {
     }
     await sleep(Math.min(2_000 * attempt, 30_000));
   }
-  log(`апдейт ${update.update_id} не доставлен за ${MAX_ATTEMPTS} попыток — пропущен`);
+  return false;
 }
 
 // Принятые от Telegram, но ещё не отданные боту. Подтверждаем Telegram
 // только то, что бот принял: при падении опросчика остальное придёт снова.
 const pending = new Set();
+let next = 0;
+// Окно Telegram (сто апдейтов) забито застрявшими: см. `main`.
+let windowFull = false;
 const chains = new Map();
 function enqueue(update) {
   pending.add(update.update_id);
   const key = chatKey(update);
   const prev = chains.get(key) ?? Promise.resolve();
-  const next = prev.then(() => deliver(update));
-  chains.set(key, next);
-  next.finally(() => {
-    pending.delete(update.update_id);
-    if (chains.get(key) === next) chains.delete(key);
+  const turn = prev.then(async () => {
+    const done = await deliver(update);
+
+    if (done || !aboutMoney(update)) {
+      if (!done)
+        log(`апдейт ${update.update_id} не доставлен за ${MAX_ATTEMPTS} попыток: пропущен`);
+      pending.delete(update.update_id);
+      return;
+    }
+
+    // Дальше — вне очереди чата: заплатившему бот должен отвечать.
+    log(`ОПЛАТА ЗАСТРЯЛА: апдейт ${update.update_id}, повторяю до победного`);
+    void deliver(update, MAX_ATTEMPTS + 1, Infinity).then(() => pending.delete(update.update_id));
+  });
+  chains.set(key, turn);
+  turn.finally(() => {
+    if (chains.get(key) === turn) chains.delete(key);
   });
 }
 
@@ -105,6 +121,12 @@ for (const sig of ['SIGTERM', 'SIGINT']) {
     stopping = true;
     log('останавливаюсь, дожидаюсь передачи');
     await Promise.allSettled([...chains.values()]);
+    // Подтвердить отданное, чтобы новый опросчик не получил его ещё раз.
+    try {
+      await tg('getUpdates', { offset: Math.min(next, ...pending), limit: 1, timeout: 0 }, 5_000);
+    } catch (err) {
+      log('последнее подтверждение не прошло:', err.cause?.code ?? err.message);
+    }
     process.exit(0);
   });
 }
@@ -126,12 +148,15 @@ async function main() {
     }
   }
 
-  let next = 0;
   while (!stopping) {
     try {
       const updates = await tg(
         'getUpdates',
-        { offset: Math.min(next, ...pending), timeout: 50, allowed_updates: ALLOWED },
+        {
+          offset: windowFull ? next : Math.min(next, ...pending),
+          timeout: 50,
+          allowed_updates: ALLOWED,
+        },
         65_000,
       );
       const fresh = updates.filter((u) => u.update_id >= next);
@@ -139,6 +164,11 @@ async function main() {
         next = u.update_id + 1;
         enqueue(u);
       }
+      // Telegram отдаёт не больше ста, начиная с первого неподтверждённого:
+      // сотня застрявших закрыла бы новые для всех. Тогда подтверждаем и
+      // их, а повторяем из памяти.
+      windowFull = updates.length >= 100 && fresh.length === 0;
+      if (windowFull) log(`окно забито, подтверждаю застрявшие: ${[...pending].join(', ')}`);
       // Неподтверждённые Telegram отдаёт сразу и снова: не крутимся вхолостую.
       if (updates.length > 0 && fresh.length === 0) await sleep(1_000);
     } catch (err) {

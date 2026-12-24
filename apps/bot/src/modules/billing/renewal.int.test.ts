@@ -152,7 +152,7 @@ describe('продление уходит вовремя и один раз', ()
       now: () => new Date('2026-09-30T12:00:00.000Z'),
     });
 
-    expect(round).toMatchObject({ charged: 0, skipped: 1 });
+    expect(round).toMatchObject({ charged: 0, failed: 1 });
     expect(rk.asked).toHaveLength(0);
   });
 
@@ -485,6 +485,8 @@ describe('когда продлевать нельзя', () => {
         autoRenew: true,
         currentPeriodEnd: new Date('2026-10-01T10:00:00.000Z'),
       });
+
+    await warn(userId);
 
     const rk = robokassa('OK1234');
 

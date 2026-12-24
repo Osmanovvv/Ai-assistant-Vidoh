@@ -280,7 +280,8 @@ async function starsHoldOf(db: Database, userId: string): Promise<StarsHold> {
   );
 
   if (live === undefined) return 'none';
-  return live.autoRenew ? 'renewing' : 'paid';
+  // Продление не прошло — платить снова можно: бот сам об этом просит.
+  return live.autoRenew && live.status !== 'past_due' ? 'renewing' : 'paid';
 }
 
 /** Можно ли сейчас продать этому человеку тариф с продлением. */

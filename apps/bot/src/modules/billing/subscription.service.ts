@@ -4,6 +4,7 @@ import { batches, billingSubscriptions } from '../../db/schema.js';
 import type { Database, Executor } from '../../infra/db.js';
 import type { SettingsRegistry } from '../settings/settings.repo.js';
 import {
+  shortenPeriod,
   supersededBy,
   createInvoice,
   endPeriodNow,
@@ -669,7 +670,30 @@ async function applyInside(
     event.kind !== 'paid' &&
     (await supersededBy(db, invoice))
   ) {
-    if (event.kind === 'refunded') await markInvoiceRefunded(db, { id: invoice.id, now });
+    if (event.kind === 'refunded') {
+      /**
+       * Возвращённое вычитается из общего срока, остальное человек
+       * оплатил. Уже прожитый период вычитать не из чего.
+       */
+      const paidAt = invoice.paidAt;
+      const covered = paidAt === null ? now : periodEndAfter(paidAt, invoice.plan);
+      const current = await subscriptionOf(db, {
+        userId: invoice.userId,
+        provider: params.provider,
+      });
+
+      if (paidAt !== null && covered.getTime() > now.getTime() && current !== undefined) {
+        const end = new Date(
+          current.currentPeriodEnd.getTime() - (covered.getTime() - paidAt.getTime()),
+        );
+        const target = { userId: invoice.userId, provider: params.provider, now };
+
+        if (end.getTime() > now.getTime()) await shortenPeriod(db, { ...target, end });
+        else await endPeriodNow(db, target);
+      }
+
+      await markInvoiceRefunded(db, { id: invoice.id, now });
+    }
     await finish();
 
     return { kind: 'duplicate' };
