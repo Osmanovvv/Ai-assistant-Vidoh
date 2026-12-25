@@ -31,5 +31,7 @@ fi
 mkdir -p .data/releases
 override=".data/releases/rollback-${image##*-}.yml"
 printf 'services:\n  bot:\n    image: %s\n' "$image" > "$override"
-docker compose -f docker-compose.prod.yml -f "$override" up -d --no-build --no-deps bot
+server_override=()
+[ -f docker-compose.server.yml ] && server_override=(-f docker-compose.server.yml)
+docker compose -f docker-compose.prod.yml ${server_override[@]+"${server_override[@]}"} -f "$override" up -d --no-build --no-deps bot
 printf 'Команда возврата выполнена. Проверьте состояние bot и затем ручной сценарий в Telegram.\n'

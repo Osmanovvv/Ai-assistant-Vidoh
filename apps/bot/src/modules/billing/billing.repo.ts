@@ -1,4 +1,4 @@
-import { and, count, desc, eq, gt, isNotNull, notInArray, sql } from 'drizzle-orm';
+import { and, count, desc, eq, gt, isNotNull, ne, notInArray, sql } from 'drizzle-orm';
 
 import {
   billingConsents,
@@ -284,6 +284,13 @@ export async function parentPaymentFor(
         eq(billingInvoices.provider, params.provider),
         eq(billingInvoices.userId, params.userId),
         eq(billingInvoices.status, 'paid'),
+        /**
+         * Именно первый платёж серии, а не последний дочерний: этого
+         * требует Робокасса (docs.robokassa.ru/ru/recurring-payments).
+         * Без отметки продления платёж разовый, и серии у него нет.
+         */
+        eq(billingInvoices.kind, 'initial'),
+        eq(billingInvoices.autoRenew, true),
         isNotNull(billingInvoices.providerInvId),
       ),
     )
@@ -304,6 +311,51 @@ export async function parentPaymentFor(
  * Неудачные и возвращённые не считаются живыми: периода человек не
  * получил, право на первый период за ним осталось.
  */
+/**
+ * Есть ли покупка новее этой: тогда события старой её не касаются.
+ *
+ * Отсчёт — от первой оплаты с этой меткой, а не от выставления (старый
+ * счёт могли оплатить позже нового): продления Telegram заводят
+ * строки с той же меткой, и последняя из них может быть моложе покупки.
+ */
+export async function supersededBy(
+  db: Executor,
+  invoice: Pick<BillingInvoice, 'userId' | 'provider' | 'ref'>,
+): Promise<boolean> {
+  if (invoice.userId === null) return false;
+
+  const [first] = await db
+    .select({ paidAt: billingInvoices.paidAt })
+    .from(billingInvoices)
+    .where(
+      and(
+        eq(billingInvoices.provider, invoice.provider),
+        eq(billingInvoices.ref, invoice.ref),
+        isNotNull(billingInvoices.paidAt),
+      ),
+    )
+    .orderBy(billingInvoices.paidAt)
+    .limit(1);
+  if (first?.paidAt == null) return false;
+
+  const [newer] = await db
+    .select({ id: billingInvoices.id })
+    .from(billingInvoices)
+    .where(
+      and(
+        eq(billingInvoices.userId, invoice.userId),
+        eq(billingInvoices.provider, invoice.provider),
+        eq(billingInvoices.kind, 'initial'),
+        eq(billingInvoices.status, 'paid'),
+        ne(billingInvoices.ref, invoice.ref),
+        gt(billingInvoices.paidAt, first.paidAt),
+      ),
+    )
+    .limit(1);
+
+  return newer !== undefined;
+}
+
 export async function livePromoInvoice(
   db: Executor,
   params: { readonly userId: string },
@@ -756,6 +808,27 @@ export async function endPeriodNow(
       currentPeriodEnd: params.now,
       updatedAt: params.now,
     })
+    .where(
+      and(
+        eq(billingSubscriptions.userId, params.userId),
+        eq(billingSubscriptions.provider, params.provider),
+      ),
+    );
+}
+
+/** Укоротить оплаченный срок до даты — возврат одной из нескольких покупок. */
+export async function shortenPeriod(
+  db: Executor,
+  params: {
+    readonly userId: string;
+    readonly provider: Rail;
+    readonly end: Date;
+    readonly now: Date;
+  },
+): Promise<void> {
+  await db
+    .update(billingSubscriptions)
+    .set({ currentPeriodEnd: params.end, updatedAt: params.now })
     .where(
       and(
         eq(billingSubscriptions.userId, params.userId),

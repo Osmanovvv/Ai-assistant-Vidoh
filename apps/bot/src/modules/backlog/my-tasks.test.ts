@@ -160,7 +160,11 @@ describe('до 15 дел — одно сообщение', () => {
       '',
       'Всё актуальное сейчас здесь. Остальное я помню.',
     ]);
-    expect(view.buttons.map((button) => button.label)).toEqual(['Выбрать главное', 'Добавить ещё']);
+    expect(view.buttons.map((button) => button.label)).toEqual([
+      'Выбрать главное',
+      'Добавить ещё',
+      '☑️ Отметить сделанное',
+    ]);
   });
 
   it('срок сегодня — словом, завтра — словом, неделя и месяц — словами карточки', () => {
@@ -262,7 +266,11 @@ describe('16–30 дел — по частям', () => {
     expect(lines).toHaveLength(23);
     expect(new Set(lines).size).toBe(23);
     // Кнопки — только под последней частью.
-    expect(view.buttons.map((button) => button.label)).toEqual(['Выбрать главное', 'Добавить ещё']);
+    expect(view.buttons.map((button) => button.label)).toEqual([
+      'Выбрать главное',
+      'Добавить ещё',
+      '☑️ Отметить сделанное',
+    ]);
   });
 
   it('очень большая сфера делится, остальные — нет', () => {
@@ -309,7 +317,11 @@ describe('больше 30 дел — сводка и страницы', () => {
     const shown = first.split('\n').filter((line) => line.startsWith('— '));
     expect(shown.length).toBeGreaterThanOrEqual(10);
     expect(shown.length).toBeLessThanOrEqual(12);
-    expect(view.buttons.map((button) => button.label)).toEqual(['Показать ещё', 'Выбрать главное']);
+    expect(view.buttons.map((button) => button.label)).toEqual([
+      'Показать ещё',
+      'Выбрать главное',
+      '☑️ Отметить сделанное',
+    ]);
   });
 
   it('страницы идут подряд без пропусков и дублей, у продолжения сферы — её шапка', () => {
@@ -330,12 +342,17 @@ describe('больше 30 дел — сводка и страницы', () => {
     expect(pages[1]?.text.split('\n')[0]).toBe('💼 Работа — 14');
     // Последняя страница: «Назад» есть, «Показать ещё» нет.
     const last = pages.at(-1);
-    expect(last?.buttons.map((button) => button.label)).toEqual(['Назад', 'Выбрать главное']);
+    expect(last?.buttons.map((button) => button.label)).toEqual([
+      'Назад',
+      'Выбрать главное',
+      '☑️ Отметить сделанное',
+    ]);
     // Средняя — обе.
     expect(pages[1]?.buttons.map((button) => button.label)).toEqual([
       'Показать ещё',
       'Назад',
       'Выбрать главное',
+      '☑️ Отметить сделанное',
     ]);
   });
 

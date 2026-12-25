@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -24,7 +24,9 @@ const root = resolve(here, '../../../..');
 
 const deploy = readFileSync(resolve(root, 'ops/deploy.sh'), 'utf8');
 const cron = readFileSync(resolve(root, 'ops/cron/vydoh'), 'utf8');
-const runbook = readFileSync(resolve(root, 'docs/07-runbook.md'), 'utf8');
+/** Рантбук в открытый репозиторий не входит: сверяется там, где он есть. */
+const runbookPath = resolve(root, 'docs/07-runbook.md');
+const runbook = existsSync(runbookPath) ? readFileSync(runbookPath, 'utf8') : undefined;
 
 /** Скрипт без комментариев: ловушки тут принято описывать словами. */
 const code = deploy
@@ -73,7 +75,7 @@ describe('выкладка ставит расписание', () => {
   });
 });
 
-describe('рантбук не переписывает расписание своими словами', () => {
+describe.skipIf(runbook === undefined)('рантбук не переписывает расписание своими словами', () => {
   it('не обещает недельную проверку восстановления', () => {
     /**
      * Проза разошлась с файлом однажды и разойдётся снова: расписание
@@ -81,7 +83,7 @@ describe('рантбук не переписывает расписание св
      * копию.
      */
     expect(
-      runbook.includes('по воскресеньям'),
+      runbook?.includes('по воскресеньям'),
       'рантбук снова обещает недельную проверку, а файл гоняет ежедневную',
     ).toBe(false);
   });

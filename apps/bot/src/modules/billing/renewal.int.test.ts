@@ -1,4 +1,4 @@
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -113,6 +113,15 @@ async function payingPerson(params: {
       paidUntil: params.periodEnd,
     },
   });
+  await warn(person);
+}
+
+/** Предупреждение о списании ушло: без него проход не списывает. */
+async function warn(person: string): Promise<void> {
+  await testDb()
+    .update(billingSubscriptions)
+    .set({ renewalNoticedFor: sql`${billingSubscriptions.currentPeriodEnd}` })
+    .where(eq(billingSubscriptions.userId, person));
 }
 
 beforeEach(async () => {
@@ -130,6 +139,64 @@ beforeEach(async () => {
 });
 
 describe('продление уходит вовремя и один раз', () => {
+  it('не предупредили — не списываем', async () => {
+    await payingPerson({ periodEnd: new Date('2026-10-01T10:00:00.000Z') });
+    await testDb().update(billingSubscriptions).set({ renewalNoticedFor: null });
+
+    const rk = robokassa('OK1234');
+    const round = await runRenewals({
+      db: testDb(),
+      logger,
+      robokassa: rk.deps,
+      settings,
+      now: () => new Date('2026-09-30T12:00:00.000Z'),
+    });
+
+    expect(round).toMatchObject({ charged: 0, failed: 1 });
+    expect(rk.asked).toHaveLength(0);
+  });
+
+  it('второе продление ссылается на первый платёж, а не на прошлое списание', async () => {
+    // Требование Робокассы: в PreviousInvoiceID — первый платёж серии.
+    await payingPerson({ periodEnd: new Date('2026-10-01T10:00:00.000Z') });
+    await createInvoice(testDb(), {
+      provider: ROBOKASSA_RAIL,
+      userId,
+      plan: 'monthly',
+      kind: 'renewal',
+      amountMinor: 39_900,
+      currency: 'RUB',
+      ref: 'child',
+      invId: await nextInvId(testDb()),
+      autoRenew: true,
+    });
+    await applyPaymentEvent(testDb(), {
+      provider: ROBOKASSA_RAIL,
+      event: {
+        kind: 'paid',
+        externalId: '5002',
+        ref: 'child',
+        amount: 39_900,
+        currency: 'RUB',
+        renewal: true,
+        paidUntil: new Date('2026-11-01T10:00:00.000Z'),
+      },
+    });
+
+    await warn(userId);
+
+    const rk = robokassa('OK1234');
+    await runRenewals({
+      db: testDb(),
+      logger,
+      robokassa: rk.deps,
+      settings,
+      now: () => new Date('2026-10-31T12:00:00.000Z'),
+    });
+
+    expect(rk.asked[0]?.get('PreviousInvoiceID')).toBe('5001');
+  });
+
   it('за сутки до конца периода списание создаётся', async () => {
     /**
      * Сутки запаса — не про скорость: неудачное списание оставляет
@@ -275,6 +342,8 @@ describe('продление уходит вовремя и один раз', ()
       },
     });
 
+    await warn(other);
+
     const rk = robokassa('OK1234');
     const now = () => new Date('2026-09-30T12:00:00.000Z');
 
@@ -416,6 +485,8 @@ describe('когда продлевать нельзя', () => {
         autoRenew: true,
         currentPeriodEnd: new Date('2026-10-01T10:00:00.000Z'),
       });
+
+    await warn(userId);
 
     const rk = robokassa('OK1234');
 
@@ -597,6 +668,7 @@ describe('разбор ушедших списаний без ответа', () 
   function asking(paid: boolean | Error): PaymentProvider {
     return {
       name: ROBOKASSA_RAIL,
+      canRenew: () => true,
       createCheckout: () => Promise.reject(new Error('не нужно')),
       readEvent: () => Promise.resolve(undefined),
       stopRenewal: () => Promise.resolve(),

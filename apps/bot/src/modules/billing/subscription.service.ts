@@ -4,6 +4,8 @@ import { batches, billingSubscriptions } from '../../db/schema.js';
 import type { Database, Executor } from '../../infra/db.js';
 import type { SettingsRegistry } from '../settings/settings.repo.js';
 import {
+  shortenPeriod,
+  supersededBy,
   createInvoice,
   endPeriodNow,
   invoiceByRef,
@@ -658,6 +660,45 @@ async function applyInside(
     if (noted.id !== undefined) await markEventProcessed(db, noted.id, now);
   };
 
+  /**
+   * Звёзды: отмена, сбой или возврат **прежней** подписки не трогают
+   * новую. Иначе отключённый старый месяц гасил бы продление у нас, а
+   * возврат лишнего списания обрывал бы оплаченный год.
+   */
+  if (
+    params.provider === 'telegram:stars' &&
+    event.kind !== 'paid' &&
+    (await supersededBy(db, invoice))
+  ) {
+    if (event.kind === 'refunded') {
+      /**
+       * Возвращённое вычитается из общего срока, остальное человек
+       * оплатил. Уже прожитый период вычитать не из чего.
+       */
+      const paidAt = invoice.paidAt;
+      const covered = paidAt === null ? now : periodEndAfter(paidAt, invoice.plan);
+      const current = await subscriptionOf(db, {
+        userId: invoice.userId,
+        provider: params.provider,
+      });
+
+      if (paidAt !== null && covered.getTime() > now.getTime() && current !== undefined) {
+        const end = new Date(
+          current.currentPeriodEnd.getTime() - (covered.getTime() - paidAt.getTime()),
+        );
+        const target = { userId: invoice.userId, provider: params.provider, now };
+
+        if (end.getTime() > now.getTime()) await shortenPeriod(db, { ...target, end });
+        else await endPeriodNow(db, target);
+      }
+
+      await markInvoiceRefunded(db, { id: invoice.id, now });
+    }
+    await finish();
+
+    return { kind: 'duplicate' };
+  }
+
   if (event.kind === 'renewalStopped') {
     await stopAutoRenew(db, { userId: invoice.userId, provider: params.provider, now });
     await finish();
@@ -765,7 +806,19 @@ async function applyInside(
    * его же подписке бессмысленно.
    */
   const from = subscription === undefined ? now : renewFrom(subscription.currentPeriodEnd, now);
-  const paidUntil = event.paidUntil ?? periodEndAfter(from, invoice.plan);
+  const ownEnd = periodEndAfter(from, invoice.plan);
+
+  /**
+   * Но оплаченное раньше не сгорает: Telegram знает срок своей подписки, а
+   * не наш год, купленный отдельно. Месяц, пришедший поверх года,
+   * прибавляется к нему, а не обрезает его до месяца.
+   */
+  const paidUntil =
+    event.paidUntil === undefined ||
+    (subscription !== undefined &&
+      event.paidUntil.getTime() < subscription.currentPeriodEnd.getTime())
+      ? ownEnd
+      : event.paidUntil;
 
   /**
    * Фактический номер счёта берётся из идентификатора платежа.

@@ -540,6 +540,7 @@ describe('удаление и подписка (§16 и §14, ревизия ч�
   function provider(fails: boolean): PaymentProvider {
     return {
       name: 'telegram:stars',
+      canRenew: () => true,
       createCheckout: () => Promise.reject(new Error('не нужно')),
       readEvent: () => Promise.resolve(undefined),
       stopRenewal: () => (fails ? Promise.reject(new Error('Telegram молчит')) : Promise.resolve()),

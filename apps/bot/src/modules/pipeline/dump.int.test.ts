@@ -52,6 +52,7 @@ import {
 } from '../ai/schemas/index.js';
 import { attachMessageToBatch, closeBatchOnSilence } from '../buffer/buffer.service.js';
 import { MockEmbeddingProvider } from '../embedder/providers/mock.js';
+import { CHECKLIST_ACTION } from '../items/checklist-actions.js';
 import { setItemEmbedding } from '../embedder/embedder.service.js';
 import { pickMain } from '../presenter/pick.service.js';
 import { FakeTopicGateway } from '../topics/fake-gateway.js';
@@ -2960,6 +2961,100 @@ describe('«уже сделала» без такой записи (прогон
     expect(rows.filter((row) => !row.isDraft).map((row) => row.text)).toEqual(['Оплатить садик']);
     expect(rows.filter((row) => row.isDraft).map((row) => row.text)).toEqual([SAID]);
     expect(all.at(-1) ?? '').toContain(defaultTexts.resolver.nothingToClose);
+  });
+
+  it('закрытие без уверенной цели, но с похожим делом — вопрос «какое это дело?» кнопками (20.11.2026)', async () => {
+    /**
+     * Заказчица: «проговариваю, что сделала, он „слушаю“ и оставляет
+     * задачу». Дело названо своими словами, резолвер его уверенно не
+     * узнал. Похожее открытое дело есть — бот спрашивает кнопкой, а не
+     * говорит «такого дела у меня не было». Само дело не трогается, пока
+     * человек не нажмёт.
+     */
+    const prompts = await seedPrompts();
+    const { sender, said } = recordingSender();
+    const embedder = new MockEmbeddingProvider();
+    const [item] = await testDb()
+      .insert(items)
+      .values({ userId, text: 'Вынести мусор', type: 'TASK', priority: 'SOON', topic: 'дом' })
+      .returning({ id: items.id });
+    // Вектор дела — от тех же слов, что скажет человек: близость высокая.
+    const vector = await embedder.embed({ text: SAID, purpose: 'document' });
+    await setItemEmbedding(testDb(), item?.id ?? '', vector.vector);
+
+    await queuedBatchOf([{ kind: 'text', text: SAID, offsetMs: 0 }]);
+    const llm = echoingLlm({
+      router: JSON.stringify({ crisis: false, segments: [{ intent: 'COMPLETE', text: SAID }] }),
+      resolver: NOTHING_FOUND,
+    });
+
+    await processUserBatches(
+      {
+        db: testDb(),
+        lock,
+        handleBatch: handler({ speech: new MockSpeechProvider(), prompts, llm, sender, embedder }),
+      },
+      userId,
+    );
+
+    const question = said.find((one) => one.text.includes('какое это дело?'));
+    expect(question?.text).toBe(defaultTexts.checklist.whichDone(SAID));
+    expect(question?.buttons).toEqual([
+      'Вынести мусор',
+      defaultTexts.checklist.buttonAll,
+      defaultTexts.checklist.buttonNone,
+    ]);
+    expect(question?.actions[0]).toBe(`${CHECKLIST_ACTION.chooseDone}${toShortId(item?.id ?? '')}`);
+    expect(said.map((one) => one.text).join('\n')).not.toContain(
+      defaultTexts.resolver.nothingToClose,
+    );
+
+    const rows = await rowsOfUser();
+    // Дело открыто, пока человек не выбрал; слова — в черновик (§16).
+    expect(rows.filter((row) => !row.isDraft)).toEqual([
+      { text: 'Вынести мусор', isDraft: false, status: 'new' },
+    ]);
+    expect(rows.filter((row) => row.isDraft).map((row) => row.text)).toEqual([SAID]);
+  });
+
+  it('закрытие без цели и без похожего дела — прежнее «такого дела не было»', async () => {
+    const prompts = await seedPrompts();
+    const { sender, said } = recordingSender();
+    // Векторы задаём сами: у заглушки все координаты неотрицательны, и
+    // любые два текста у неё «похожи». Здесь дело и слова — под прямым углом.
+    const dimensions = new MockEmbeddingProvider().dimensions;
+    const embedder = new MockEmbeddingProvider({
+      vectorFor: (request): number[] => {
+        const vector = new Array<number>(dimensions).fill(0);
+        vector[request.text === 'Оплатить садик' ? 0 : 1] = 1;
+        return vector;
+      },
+    });
+    const [item] = await testDb()
+      .insert(items)
+      .values({ userId, text: 'Оплатить садик', type: 'TASK', priority: 'SOON', topic: 'личное' })
+      .returning({ id: items.id });
+    const vector = await embedder.embed({ text: 'Оплатить садик', purpose: 'document' });
+    await setItemEmbedding(testDb(), item?.id ?? '', vector.vector);
+
+    await queuedBatchOf([{ kind: 'text', text: SAID, offsetMs: 0 }]);
+    const llm = echoingLlm({
+      router: JSON.stringify({ crisis: false, segments: [{ intent: 'COMPLETE', text: SAID }] }),
+      resolver: NOTHING_FOUND,
+    });
+
+    await processUserBatches(
+      {
+        db: testDb(),
+        lock,
+        handleBatch: handler({ speech: new MockSpeechProvider(), prompts, llm, sender, embedder }),
+      },
+      userId,
+    );
+
+    const texts = said.map((one) => one.text).join('\n');
+    expect(texts).not.toContain('какое это дело?');
+    expect(texts).toContain(defaultTexts.resolver.nothingToClose);
   });
 
   it('отмена без цели — то же: «убери стоматолога» не заводит стоматолога', async () => {
@@ -7767,12 +7862,25 @@ describe('выполнение и отмена голосом (§21 п.8, зад
      */
     const prompts = await seedPrompts();
     const { sender, all, buttons } = recordingSender();
+    // Время задано явно: порядок дел — порядок добавления, а вставки в одну
+    // миллисекунду его не задают.
+    let saidAt = Date.now() - 60_000;
     for (const [text, topic] of [
       ['Съездить в офис и распечатать документы', 'работа'],
       ['Отправить Антоновой документы', 'работа'],
       ['Заказать цветы', 'покупки'],
     ] as const) {
-      await testDb().insert(items).values({ userId, text, type: 'TASK', priority: 'SOON', topic });
+      saidAt += 1_000;
+      await testDb()
+        .insert(items)
+        .values({
+          userId,
+          text,
+          type: 'TASK',
+          priority: 'SOON',
+          topic,
+          createdAt: new Date(saidAt),
+        });
     }
 
     await queuedBatchOf([{ kind: 'text', text: 'Покажи мои дела', offsetMs: 0 }]);
@@ -7809,7 +7917,11 @@ describe('выполнение и отмена голосом (§21 п.8, зад
       ].join('\n'),
     );
     expect(reply).not.toContain('Личное');
-    expect(buttons).toEqual([defaultTexts.answer.buttonPick, defaultTexts.backlog.buttonAddMore]);
+    expect(buttons).toEqual([
+      defaultTexts.answer.buttonPick,
+      defaultTexts.backlog.buttonAddMore,
+      defaultTexts.checklist.button,
+    ]);
   });
 
   it('16–30 дел — вступление, 2–3 части по сферам, кнопки под последней, карточка «всё накопившееся» перед списком (ТЗ 2.4, визуал 05)', async () => {
@@ -7865,6 +7977,7 @@ describe('выполнение и отмена голосом (§21 п.8, зад
     expect(withButtons[0]?.buttons).toEqual([
       defaultTexts.answer.buttonPick,
       defaultTexts.backlog.buttonAddMore,
+      defaultTexts.checklist.button,
     ]);
   });
 
@@ -7911,6 +8024,7 @@ describe('выполнение и отмена голосом (§21 п.8, зад
     expect(said.at(-1)?.buttons).toEqual([
       defaultTexts.backlog.buttonShowMore,
       defaultTexts.answer.buttonPick,
+      defaultTexts.checklist.button,
     ]);
   });
 

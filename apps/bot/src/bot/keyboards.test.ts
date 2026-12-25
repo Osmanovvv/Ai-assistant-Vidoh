@@ -171,8 +171,11 @@ function everyCallbackData(): { where: string; data: string }[] {
 
   // Экран согласия на автосписания (§14): переключатель и переход к оплате.
   for (const code of ['r', 's']) {
-    found.push({ where: 'billing:consent', data: `${BILLING_ACTION.consentPrefix}${code}:1` });
-    found.push({ where: 'billing:go', data: `${BILLING_ACTION.goPrefix}${code}:1` });
+    found.push({
+      where: 'billing:consent',
+      data: `${BILLING_ACTION.consentPrefix}${code}:monthly:1`,
+    });
+    found.push({ where: 'billing:go', data: `${BILLING_ACTION.goPrefix}${code}:monthly:1` });
   }
 
   // Худший случай покупки: длинное имя рельса и годовой тариф.
@@ -460,9 +463,9 @@ function everyRow(): { where: string; labels: string[] }[] {
   fromKeyboard(
     'billing:consent',
     fitKeyboard([
-      [{ label: texts.billing.buttonConsentOn, action: 'pay:c:r:0' }],
-      [{ label: texts.billing.buttonConsentOff, action: 'pay:c:r:1' }],
-      [{ label: texts.billing.buttonPay, action: 'pay:go:r:1' }],
+      [{ label: texts.billing.buttonConsentOn, action: 'pay:c:r:monthly:0' }],
+      [{ label: texts.billing.buttonConsentOff, action: 'pay:c:r:monthly:1' }],
+      [{ label: texts.billing.buttonPay, action: 'pay:go:r:monthly:1' }],
       [{ label: texts.billing.buttonOffer, action: 'pay:open' }],
     ]),
   );

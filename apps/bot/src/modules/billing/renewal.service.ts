@@ -16,7 +16,7 @@ import type { PaymentProvider } from './provider.js';
 import { applyPaymentEvent } from './subscription.service.js';
 import type { SettingsRegistry } from '../settings/settings.repo.js';
 import {
-  effectivePriceAt,
+  renewalPriceFor,
   syncPriceChanges,
   type PriceChangeNotice,
 } from './price-change.service.js';
@@ -140,7 +140,8 @@ export async function runRenewals(deps: RenewalDeps): Promise<RenewalRound> {
      * (`effectivePriceAt`): новая цена вступает через 30 дней после
      * предупреждения (оферта п. 7.8), до того списывается прежняя.
      */
-    const price = await effectivePriceAt(deps.db, deps.settings, {
+    const price = await renewalPriceFor(deps.db, deps.settings, {
+      userId: subscription.userId,
       plan: subscription.plan,
       rail: ROBOKASSA_RAIL,
       at: now,
@@ -171,6 +172,21 @@ export async function runRenewals(deps: RenewalDeps): Promise<RenewalRound> {
 
       await giveUp(deps, { subscription, now });
 
+      failed += 1;
+      continue;
+    }
+
+    /**
+     * Без предупреждения не списываем (оферта п. 7.4.1): это обычная
+     * неудача продления — человеку скажут и предложат заплатить самому,
+     * доступ живёт до конца оплаченного.
+     */
+    if (subscription.renewalNoticedFor?.getTime() !== subscription.currentPeriodEnd.getTime()) {
+      deps.logger.warn(
+        { userId: subscription.userId },
+        'Продление не списано: человек не предупреждён',
+      );
+      await giveUp(deps, { subscription, now });
       failed += 1;
       continue;
     }

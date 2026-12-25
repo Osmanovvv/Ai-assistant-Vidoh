@@ -19,6 +19,7 @@ import {
   subscriptionOf,
 } from '../../modules/billing/billing.repo.js';
 import type { PaymentProvider } from '../../modules/billing/provider.js';
+import { applyPaymentEvent } from '../../modules/billing/subscription.service.js';
 import { createStarsProvider } from '../../modules/billing/providers/stars.js';
 import { periodEndAfter, RENEWAL_LEAD_MS, type Rail } from '../../modules/billing/tariffs.js';
 import { untilText } from '../../modules/billing/checkout.service.js';
@@ -97,6 +98,7 @@ function fakeProvider(params: {
       });
     },
     readEvent: () => Promise.resolve(undefined),
+    canRenew: () => params.autoRenews,
     stopRenewal: () => {
       if (params.stopFails === true) return Promise.reject(new Error('провайдер молчит'));
 
@@ -203,7 +205,7 @@ function commandUpdate(text: string): Update {
 async function buyMonthly(bot: Bot, rail: 'r' | 's', consent: 'with' | 'without'): Promise<void> {
   await bot.handleUpdate(callbackUpdate(`${BILLING_ACTION.buyPrefix}${rail}:monthly`));
   await bot.handleUpdate(
-    callbackUpdate(`${BILLING_ACTION.goPrefix}${rail}:${consent === 'with' ? '1' : '0'}`),
+    callbackUpdate(`${BILLING_ACTION.goPrefix}${rail}:monthly:${consent === 'with' ? '1' : '0'}`),
   );
 }
 
@@ -512,6 +514,7 @@ describe('нажатие на тариф', () => {
   it('упавший провайдер не оставляет человека без ответа', async () => {
     const broken: PaymentProvider = {
       name: 'robokassa:smz',
+      canRenew: () => true,
       createCheckout: () => Promise.reject(new Error('Робокасса молчит')),
       readEvent: () => Promise.resolve(undefined),
       stopRenewal: () => Promise.resolve(),
@@ -569,8 +572,8 @@ describe('согласие на автосписания — §14, оферта 
       defaultTexts.billing.buttonPay,
       defaultTexts.billing.buttonOffer,
     ]);
-    expect(buttons[0]?.callback_data).toBe(`${BILLING_ACTION.consentPrefix}r:1`);
-    expect(buttons[1]?.callback_data).toBe(`${BILLING_ACTION.goPrefix}r:0`);
+    expect(buttons[0]?.callback_data).toBe(`${BILLING_ACTION.consentPrefix}r:monthly:1`);
+    expect(buttons[1]?.callback_data).toBe(`${BILLING_ACTION.goPrefix}r:monthly:0`);
     // Кликабельная ссылка на оферту — кнопкой, она ведёт на OFFER_URL.
     expect(buttons[2]?.url).toBe(OFFER_URL);
   });
@@ -637,7 +640,7 @@ describe('согласие на автосписания — §14, оферта 
     await bot.init();
 
     await bot.handleUpdate(callbackUpdate(`${BILLING_ACTION.buyPrefix}r:monthly`));
-    await bot.handleUpdate(callbackUpdate(`${BILLING_ACTION.consentPrefix}r:1`));
+    await bot.handleUpdate(callbackUpdate(`${BILLING_ACTION.consentPrefix}r:monthly:1`));
 
     // Нового сообщения нет — правится прежнее.
     expect(sent(calls)).toHaveLength(1);
@@ -647,15 +650,15 @@ describe('согласие на автосписания — §14, оферта 
     expect(textOf(on)).toContain(defaultTexts.billing.consentOn);
     expect(buttonsOf(on)[0]?.text).toBe(defaultTexts.billing.buttonConsentOn);
     // Кнопка оплаты теперь несёт согласие, кнопка отметки — снятие.
-    expect(buttonsOf(on)[1]?.callback_data).toBe(`${BILLING_ACTION.goPrefix}r:1`);
-    expect(buttonsOf(on)[0]?.callback_data).toBe(`${BILLING_ACTION.consentPrefix}r:0`);
+    expect(buttonsOf(on)[1]?.callback_data).toBe(`${BILLING_ACTION.goPrefix}r:monthly:1`);
+    expect(buttonsOf(on)[0]?.callback_data).toBe(`${BILLING_ACTION.consentPrefix}r:monthly:0`);
 
-    await bot.handleUpdate(callbackUpdate(`${BILLING_ACTION.consentPrefix}r:0`));
+    await bot.handleUpdate(callbackUpdate(`${BILLING_ACTION.consentPrefix}r:monthly:0`));
 
     const off = edited(calls)[1];
 
     expect(textOf(off)).toContain(defaultTexts.billing.consentOff);
-    expect(buttonsOf(off)[1]?.callback_data).toBe(`${BILLING_ACTION.goPrefix}r:0`);
+    expect(buttonsOf(off)[1]?.callback_data).toBe(`${BILLING_ACTION.goPrefix}r:monthly:0`);
   });
 
   it('с отметкой счёт просит автопродление, без отметки — разовый', async () => {
@@ -722,6 +725,7 @@ describe('согласие на автосписания — §14, оферта 
     // Согласие дано до счёта; отказ провайдера его не отменяет.
     const broken: PaymentProvider = {
       name: 'robokassa:smz',
+      canRenew: () => true,
       createCheckout: () => Promise.reject(new Error('Робокасса молчит')),
       readEvent: () => Promise.resolve(undefined),
       stopRenewal: () => Promise.resolve(),
@@ -767,12 +771,75 @@ describe('согласие на автосписания — §14, оферта 
     // У звёзд карты нет — оговорка про иностранные карты не к месту.
     expect(textOf(sent(calls)[0])).not.toContain(defaultTexts.billing.foreignCardNote);
 
-    await bot.handleUpdate(callbackUpdate(`${BILLING_ACTION.goPrefix}s:0`));
+    await bot.handleUpdate(callbackUpdate(`${BILLING_ACTION.goPrefix}s:monthly:0`));
 
     expect((provider.checkouts as { renewable?: boolean }[])[0]?.renewable).toBe(false);
   });
 
-  it('годовой тариф согласия не спрашивает: он разовый по устройству', async () => {
+  it('год продлевается так же: согласие, дата через год, запись P1Y', async () => {
+    await putSetting(testDb(), { name: 'priceYearlyRub', value: '349000' });
+    const provider = fakeProvider({ name: 'robokassa:smz', autoRenews: true });
+    const { bot, calls } = createTestBot({ 'robokassa:smz': provider });
+    await bot.init();
+
+    await bot.handleUpdate(callbackUpdate(`${BILLING_ACTION.buyPrefix}r:yearly`));
+
+    const text = textOf(sent(calls)[0]);
+    const charge = new Date(periodEndAfter(new Date(), 'yearly').getTime() - RENEWAL_LEAD_MS);
+
+    expect(provider.checkouts, 'счёт выставлен до согласия').toHaveLength(0);
+    expect(text).toContain('Подписка на год — 3490 ₽');
+    expect(text).toContain('раз в год');
+    expect(text).toContain(`первое автосписание — ${untilText(charge)}`);
+
+    await bot.handleUpdate(callbackUpdate(`${BILLING_ACTION.consentPrefix}r:yearly:1`));
+    expect(buttonsOf(edited(calls)[0])[1]?.callback_data).toBe(
+      `${BILLING_ACTION.goPrefix}r:yearly:1`,
+    );
+
+    await bot.handleUpdate(callbackUpdate(`${BILLING_ACTION.goPrefix}r:yearly:1`));
+
+    expect((provider.checkouts as { renewable?: boolean; plan: string }[])[0]).toMatchObject({
+      plan: 'yearly',
+      renewable: true,
+    });
+    const [consent] = await testDb().select().from(billingConsents);
+    expect(consent).toMatchObject({ plan: 'yearly', amountMinor: 349_000, period: 'P1Y' });
+  });
+
+  it('рельс не умеет продлевать — месяц сразу разовый, согласия не просим', async () => {
+    const provider = fakeProvider({ name: 'robokassa:smz', autoRenews: false });
+    const { bot, calls } = createTestBot({ 'robokassa:smz': provider });
+    await bot.init();
+
+    await bot.handleUpdate(callbackUpdate(`${BILLING_ACTION.buyPrefix}r:monthly`));
+    // Старые кнопки: согласие на списания, которых не будет.
+    await bot.handleUpdate(callbackUpdate(`${BILLING_ACTION.goPrefix}r:1`));
+    await bot.handleUpdate(callbackUpdate(`${BILLING_ACTION.consentPrefix}r:1`));
+
+    expect(edited(calls)).toHaveLength(0);
+
+    expect(textOf(sent(calls)[0])).toContain(defaultTexts.billing.oneTimeNote);
+    expect(textOf(sent(calls)[0])).not.toContain(defaultTexts.billing.consentOff);
+    expect((provider.checkouts as { renewable?: boolean }[]).map((c) => c.renewable)).toEqual([
+      false,
+      false,
+      false,
+    ]);
+    expect(await testDb().select().from(billingConsents)).toHaveLength(0);
+  });
+
+  it('кнопка старого вида, без тарифа, — это месяц', async () => {
+    const provider = fakeProvider({ name: 'robokassa:smz', autoRenews: true });
+    const { bot } = createTestBot({ 'robokassa:smz': provider });
+    await bot.init();
+
+    await bot.handleUpdate(callbackUpdate(`${BILLING_ACTION.goPrefix}r:1`));
+
+    expect((provider.checkouts as object[])[0]).toMatchObject({ plan: 'monthly', renewable: true });
+  });
+
+  it('годовой тариф согласия не спрашивает: рельс его не продлевает', async () => {
     await putSetting(testDb(), { name: 'priceYearlyRub', value: '299900' });
     const provider = fakeProvider({ name: 'robokassa:smz', autoRenews: false });
     const { bot, calls } = createTestBot({ 'robokassa:smz': provider });
@@ -791,8 +858,8 @@ describe('согласие на автосписания — §14, оферта 
     });
     await bot.init();
 
-    await bot.handleUpdate(callbackUpdate(`${BILLING_ACTION.consentPrefix}s:1`));
-    await bot.handleUpdate(callbackUpdate(`${BILLING_ACTION.goPrefix}s:1`));
+    await bot.handleUpdate(callbackUpdate(`${BILLING_ACTION.consentPrefix}s:monthly:1`));
+    await bot.handleUpdate(callbackUpdate(`${BILLING_ACTION.goPrefix}s:monthly:1`));
 
     expect(sent(calls).map(textOf)).toEqual([
       defaultTexts.billing.checkoutFailed,
@@ -807,7 +874,7 @@ describe('отмена продления — §14 «в один тап»', () =
 
     await payingPerson({
       autoRenew: true,
-      until: new Date('2026-10-07T10:00:00.000Z'),
+      until: new Date('2036-10-07T10:00:00.000Z'),
       ref: 'отменяемый',
       subscriptionRef: 'способ-оплаты-1',
     });
@@ -835,9 +902,9 @@ describe('отмена продления — §14 «в один тап»', () =
 
     expect(subscription?.autoRenew).toBe(false);
     // Срок не тронут: §14 велит сохранить оплаченное.
-    expect(subscription?.currentPeriodEnd.toISOString()).toBe('2026-10-07T10:00:00.000Z');
+    expect(subscription?.currentPeriodEnd.toISOString()).toBe('2036-10-07T10:00:00.000Z');
 
-    expect(textOf(sent(calls)[0])).toBe(defaultTexts.billing.renewalStopped('7 октября 2026 г.'));
+    expect(textOf(sent(calls)[0])).toBe(defaultTexts.billing.renewalStopped('7 октября 2036 г.'));
   });
 
   it('молчащий провайдер НЕ даёт отменить у себя', async () => {
@@ -965,6 +1032,190 @@ describe('оплата звёздами приходит апдейтом', () =
 
     // И человеку сказано, а не промолчано.
     expect(said.join('\n')).not.toBe('');
+  });
+
+  /** Месяц в звёздах оплачен, затем куплен год разовым платежом. */
+  async function yearOverMonth(api: object): Promise<void> {
+    await starsInvoice('месяц');
+    await createInvoice(testDb(), {
+      provider: 'telegram:stars',
+      userId,
+      plan: 'yearly',
+      kind: 'initial',
+      amountMinor: 1_699,
+      currency: 'XTR',
+      ref: 'год',
+      autoRenew: false,
+    });
+    const { bot } = createTestBot({
+      'telegram:stars': createStarsProvider({ api: api as never }),
+    });
+    await bot.init();
+    await bot.handleUpdate(paymentUpdate({ ref: 'месяц', charge: 'charge-месяц' }));
+
+    const year = paymentUpdate({ ref: 'год', charge: 'charge-год' }) as unknown as {
+      message: { successful_payment: Record<string, unknown> };
+    };
+    year.message.successful_payment = {
+      currency: 'XTR',
+      total_amount: 1_699,
+      invoice_payload: 'год',
+      telegram_payment_charge_id: 'charge-год',
+    };
+    await bot.handleUpdate(year as never);
+
+    // Списание, ушедшее до отмены: Telegram называет срок своего месяца.
+    const late = paymentUpdate({ ref: 'месяц', charge: 'charge-поздний' }) as unknown as {
+      message: { successful_payment: Record<string, unknown> };
+    };
+    delete late.message.successful_payment['is_first_recurring'];
+    late.message.successful_payment['subscription_expiration_date'] =
+      Math.floor(Date.now() / 1000) + 60 * 24 * 3_600;
+    await bot.handleUpdate(late as never);
+  }
+
+  it('год поверх месяца: месячная подписка отменяется в Telegram, год не обрезается', async () => {
+    const stopped: unknown[][] = [];
+    await yearOverMonth({
+      editUserStarSubscription: (...args: unknown[]) => {
+        stopped.push(args);
+        return Promise.resolve(true);
+      },
+    });
+
+    expect(stopped).toEqual([[TG_ID, 'charge-месяц', true]]);
+
+    const live = await subscriptionOf(testDb(), { userId, provider: 'telegram:stars' });
+    expect(live?.currentPeriodEnd.getTime()).toBeGreaterThan(Date.now() + 390 * 24 * 3_600_000);
+  });
+
+  it('Telegram не отменил прежнюю подписку — продление у нас не прячется', async () => {
+    await yearOverMonth({
+      editUserStarSubscription: () => Promise.reject(new Error('Telegram молчит')),
+    });
+
+    const live = await subscriptionOf(testDb(), { userId, provider: 'telegram:stars' });
+    expect(live?.autoRenew).toBe(true);
+    // Ключ отмены — прежней подписки: с номером годового платежа Telegram
+    // отменять нечего.
+    expect(live?.subscriptionRef).toBe('charge-месяц');
+  });
+
+  async function liveStars(autoRenew: boolean): Promise<void> {
+    await testDb()
+      .insert(billingSubscriptions)
+      .values({
+        provider: 'telegram:stars',
+        userId,
+        plan: 'monthly',
+        autoRenew,
+        currentPeriodEnd: new Date(Date.now() + 20 * 24 * 3_600_000),
+        subscriptionRef: 'charge-живой',
+      });
+  }
+
+  async function preCheckout(from: number): Promise<ApiCall | undefined> {
+    const { bot, calls } = createTestBot({ 'telegram:stars': stars() });
+    await bot.init();
+    seq += 1;
+    await bot.handleUpdate({
+      update_id: 750_000 + seq,
+      pre_checkout_query: {
+        id: '9',
+        from: { id: from, is_bot: false, first_name: 'Нина' },
+        currency: 'XTR',
+        total_amount: 150,
+        invoice_payload: 'счёт',
+      },
+    });
+    return calls.find((call) => call.method === 'answerPreCheckoutQuery');
+  }
+
+  it('пересланный счёт чужой человек не оплатит', async () => {
+    await starsInvoice('счёт');
+    await upsertUser(testDb(), { tgId: TG_ID + 1, firstName: 'Чужая' });
+
+    const answer = await preCheckout(TG_ID + 1);
+
+    expect(answer?.payload['ok']).toBe(false);
+    expect(answer?.payload['error_message']).toBe(defaultTexts.billing.invoiceOutdated);
+  });
+
+  it.each([true, false])(
+    'старый счёт на подписку при живой подписке отклоняется (продлевается: %s)',
+    async (autoRenew) => {
+      await starsInvoice('счёт');
+      await liveStars(autoRenew);
+
+      expect((await preCheckout(TG_ID))?.payload['ok']).toBe(false);
+    },
+  );
+
+  it('подписка продлевается — вторую не продаём, а предлагаем отключить', async () => {
+    await putSetting(testDb(), { name: 'priceYearlyStars', value: '1699' });
+    await liveStars(true);
+    const provider = stars();
+    const { bot, calls } = createTestBot({ 'telegram:stars': provider });
+    await bot.init();
+
+    await bot.handleUpdate(callbackUpdate(`${BILLING_ACTION.buyPrefix}s:yearly`));
+
+    expect(textOf(sent(calls)[0])).toBe(defaultTexts.billing.starsAlreadyRenew);
+    expect(buttonsOf(sent(calls)[0])[0]?.callback_data).toBe(BILLING_ACTION.cancel);
+  });
+
+  it('продление не прошло — заплатить снова можно', async () => {
+    await starsInvoice('счёт');
+    await liveStars(true);
+    await testDb().update(billingSubscriptions).set({ status: 'past_due' });
+    await testDb().update(billingInvoices).set({ autoRenew: false });
+
+    expect((await preCheckout(TG_ID))?.payload['ok']).toBe(true);
+  });
+
+  it('срок оплачен, продление отключено — месяц продаётся разовым', async () => {
+    await putSetting(testDb(), { name: 'priceMonthlyStars', value: '229' });
+    await liveStars(false);
+    const links: unknown[][] = [];
+    const { bot, calls } = createTestBot({
+      'telegram:stars': createStarsProvider({
+        api: {
+          createInvoiceLink: (...args: unknown[]) => {
+            links.push(args);
+            return Promise.resolve('https://t.me/$счёт');
+          },
+        } as never,
+      }),
+    });
+    await bot.init();
+
+    await bot.handleUpdate(callbackUpdate(`${BILLING_ACTION.buyPrefix}s:monthly`));
+
+    expect(textOf(sent(calls)[0])).toContain(defaultTexts.billing.oneTimeNote);
+    expect(links[0]?.at(-1)).toEqual({});
+  });
+
+  it('возврат за прежний месяц не обрывает купленный позже год', async () => {
+    await yearOverMonth({ editUserStarSubscription: () => Promise.resolve(true) });
+    const before = await subscriptionOf(testDb(), { userId, provider: 'telegram:stars' });
+
+    await applyPaymentEvent(testDb(), {
+      provider: 'telegram:stars',
+      event: {
+        kind: 'refunded',
+        externalId: 'charge-месяц:возврат',
+        ref: 'месяц',
+        amount: 150,
+        currency: 'XTR',
+      },
+    });
+
+    const after = await subscriptionOf(testDb(), { userId, provider: 'telegram:stars' });
+    // Вычтен только возвращённый месяц, год цел.
+    const cut =
+      (before?.currentPeriodEnd.getTime() ?? 0) - (after?.currentPeriodEnd.getTime() ?? 0);
+    expect(cut).toBeGreaterThan(27 * 24 * 3_600_000);
+    expect(cut).toBeLessThan(32 * 24 * 3_600_000);
   });
 
   it('подтверждение платежа отвечает Telegram — иначе платежа не будет', async () => {

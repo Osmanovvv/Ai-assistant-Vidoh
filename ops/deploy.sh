@@ -16,7 +16,10 @@ set -euo pipefail
 
 HOST="${VYDOH_HOST:-vydoh}"
 REMOTE_DIR="${VYDOH_DIR:-/opt/vydoh}"
-COMPOSE="docker compose -f docker-compose.prod.yml"
+# Дополнение конкретного сервера (ops/hastkey/docker-compose.server.yml),
+# если на сервере лежит его симлинк docker-compose.server.yml. Строка
+# вычисляется на сервере: одиночные кавычки здесь нарочно.
+COMPOSE='docker compose -f docker-compose.prod.yml $(test -f docker-compose.server.yml && echo -f docker-compose.server.yml)'
 
 cd "$(dirname "$0")/.."
 
@@ -55,6 +58,16 @@ sshx 'command -v docker >/dev/null' \
 
 sshx "test -f $REMOTE_DIR/.env" \
   || fail "на сервере нет $REMOTE_DIR/.env. Заведите его по docs/07-runbook.md"
+
+# Общий ли это сервер. Спрашивается один раз и словом: `ssh test -f` не
+# отличает «файла нет» от обрыва связи, а ошибка здесь поставила бы
+# расписание, которое чистит журналы чужих контейнеров.
+SHARED_SERVER=$(sshx "if [ -f $REMOTE_DIR/docker-compose.server.yml ]; then echo yes; elif [ -L $REMOTE_DIR/docker-compose.server.yml ]; then echo broken; else echo no; fi") || true
+case "$SHARED_SERVER" in
+  yes | no) ;;
+  broken) fail "docker-compose.server.yml на сервере ведёт в никуда" ;;
+  *) fail "не удалось узнать, общий ли это сервер" ;;
+esac
 
 # ─── Доставка исходников ──────────────────────────────────────────────────────
 
@@ -147,13 +160,22 @@ sshx "cd $REMOTE_DIR && bash ops/preserve-image.sh rollback"
 
 say "Собираю образ и поднимаю сервисы"
 sshx "cd $REMOTE_DIR && $COMPOSE up -d --build --remove-orphans"
+if [ "$SHARED_SERVER" = yes ]; then
+  # Код опросчика подключён томом: сам compose его правок не замечает.
+  sshx "cd $REMOTE_DIR && $COMPOSE restart tgpoll"
+fi
 
 # Конфиг Caddy лежит в примонтированном файле. Compose видит, что описание
 # контейнера не изменилось, и не пересоздаёт его — правка Caddyfile сама по
 # себе не доехала бы до работающего прокси. Перезагрузка мягкая: соединения
 # не рвутся, и делать её можно на каждой выкладке.
 say "Перечитываю конфигурацию Caddy"
-sshx "cd $REMOTE_DIR && $COMPOSE exec -T caddy caddy reload --config /etc/caddy/${CADDYFILE:-Caddyfile} --adapter caddyfile"
+# На сервере с nginx хозяина Caddy выключен — перечитывать нечего.
+if [ "$SHARED_SERVER" = yes ]; then
+  echo "Caddy выключен дополнением сервера, пропускаю"
+else
+  sshx "cd $REMOTE_DIR && $COMPOSE exec -T caddy caddy reload --config /etc/caddy/${CADDYFILE:-Caddyfile} --adapter caddyfile"
+fi
 
 # ─── Схема базы: применено по журналу ≠ применено по факту ────────────────────
 #
@@ -271,13 +293,22 @@ fi
 #
 # Ставится всегда, даже когда не менялось: `install` идемпотентен, а
 # сверка diff-ом сказала бы «совпало» и на том сервере, где файла нет.
+#
+# На общем сервере (есть docker-compose.server.yml) — своё расписание:
+# строка ops/cron/vydoh, чистящая вывод контейнеров, удаляла бы там
+# журналы чужих проектов.
+CRON_FILE=ops/cron/vydoh
+if [ "$SHARED_SERVER" = yes ]; then
+  CRON_FILE=ops/hastkey/cron-vydoh
+fi
+
 say "Ставлю расписание"
-sshx "install -m 644 -o root -g root $REMOTE_DIR/ops/cron/vydoh /etc/cron.d/vydoh"
+sshx "install -m 644 -o root -g root $REMOTE_DIR/$CRON_FILE /etc/cron.d/vydoh"
 
 # И проверяем, что демон его принял: cron молча игнорирует файл с чужими
 # правами или с лишним переводом строки, и узнать об этом иначе нельзя.
 # shellcheck disable=SC2086
-if ! ssh $SSH_OPTS "$HOST" "cmp -s $REMOTE_DIR/ops/cron/vydoh /etc/cron.d/vydoh"; then
+if ! ssh $SSH_OPTS "$HOST" "cmp -s $REMOTE_DIR/$CRON_FILE /etc/cron.d/vydoh"; then
   printf 'Расписание не встало: /etc/cron.d/vydoh отличается от того, что в репозитории.
 ' >&2
   exit 1

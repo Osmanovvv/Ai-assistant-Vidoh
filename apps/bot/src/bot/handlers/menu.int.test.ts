@@ -27,6 +27,7 @@ import { testDb } from '../../test/db.js';
 import { defaultTexts } from '../../texts/index.js';
 import { toShortId } from '../../modules/shared/short-id.js';
 import { registerCardHandlers } from './card.js';
+import { registerChecklistHandlers } from './checklist.js';
 import { UNDO_PREFIX } from '../../modules/resolver/change-text.js';
 import { registerUndoHandlers } from './undo.js';
 import { ANSWER_ACTION } from '../../modules/presenter/presenter.service.js';
@@ -91,6 +92,7 @@ function createTestBot(
   );
   // Кнопки карточки отвечают с отменой — как голос и напоминание.
   registerUndoHandlers(bot, { db: testDb(), logger });
+  registerChecklistHandlers(bot, { db: testDb(), logger }, MENU_ACTION.root);
 
   return { bot, calls };
 }
@@ -199,6 +201,8 @@ describe('меню', () => {
       defaultTexts.menu.buttonText,
       defaultTexts.menu.buttonAll,
       defaultTexts.menu.buttonToday,
+      // Галочки вместо угадывания по словам (заказчица, 20.11.2026).
+      defaultTexts.checklist.button,
       // «Большие цели» — §12.1, пункт появился 10.09.2026.
       defaultTexts.menu.buttonProjects,
       // «По сферам» — прежний экран «Все задачи»: с 20.09.2026 «Мои дела»
@@ -466,6 +470,7 @@ describe('меню', () => {
     expect(keyboardOf(list).map((button) => button.text)).toEqual([
       defaultTexts.answer.buttonPick,
       defaultTexts.backlog.buttonAddMore,
+      defaultTexts.checklist.button,
     ]);
   });
 
@@ -491,6 +496,7 @@ describe('меню', () => {
       defaultTexts.backlog.buttonShowMore,
       defaultTexts.backlog.buttonBack,
       defaultTexts.answer.buttonPick,
+      defaultTexts.checklist.button,
     ]);
     // На первой и второй страницах — разные дела.
     const firstLines = textOf(first)

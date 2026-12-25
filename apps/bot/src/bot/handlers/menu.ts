@@ -55,6 +55,7 @@ import type { EmbeddingProvider } from '../../modules/embedder/providers/types.j
 import { decomposeGoal } from '../../modules/projects/decomposer.service.js';
 import type { SettingsRegistry } from '../../modules/settings/settings.repo.js';
 import type { TopicGateway } from '../../modules/topics/gateway.js';
+import { CHECKLIST_ACTION } from '../../modules/items/checklist-actions.js';
 
 /**
  * Меню и списки (§12.1 ТЗ, задача 2.18).
@@ -163,6 +164,8 @@ export function rootKeyboard(texts: TextProfile): InlineKeyboard {
       { label: texts.menu.buttonAll, action: MENU_ACTION.all },
       { label: texts.menu.buttonToday, action: MENU_ACTION.today },
     ],
+    // Галочки вместо угадывания по словам (заказчица, 20.11.2026).
+    [{ label: texts.checklist.button, action: CHECKLIST_ACTION.open }],
     [
       { label: texts.menu.buttonProjects, action: MENU_ACTION.projects },
       // Вход к карточке любого дела: «Мои дела» с 20.09.2026 — список (ТЗ 2.4).

@@ -1660,6 +1660,7 @@ describe('сбой отправки «не понял» не оставляет 
     // показывается вовсе, и стенд без него мерил бы недостижимое.
     const provider: PaymentProvider = {
       name: 'robokassa:smz',
+      canRenew: () => true,
       createCheckout: () => Promise.reject(new Error('в этом страже счёт не выставляется')),
       readEvent: () => Promise.resolve(undefined),
       stopRenewal: () => Promise.resolve(),

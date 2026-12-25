@@ -1,11 +1,11 @@
-import { and, asc, eq, isNull, lte } from 'drizzle-orm';
+import { and, asc, desc, eq, isNull, lte } from 'drizzle-orm';
 import type { Logger } from 'pino';
 
-import { billingPriceChanges, billingSubscriptions } from '../../db/schema.js';
+import { billingConsents, billingPriceChanges, billingSubscriptions } from '../../db/schema.js';
 import type { Executor } from '../../infra/db.js';
 import type { SettingsRegistry } from '../settings/settings.repo.js';
 import type { PlanKind } from './provider.js';
-import { priceOf, RENEWAL_CHARGED_BY, type Price, type Rail } from './tariffs.js';
+import { PLANS, priceOf, RENEWAL_CHARGED_BY, type Price, type Rail } from './tariffs.js';
 
 /**
  * Изменение цены для действующих подписок — правило 30 дней (оферта
@@ -63,7 +63,7 @@ const WATCHED: readonly { readonly rail: Rail; readonly plan: PlanKind }[] = (
   Object.entries(RENEWAL_CHARGED_BY) as [Rail, 'us' | 'provider'][]
 )
   .filter(([, who]) => who === 'us')
-  .map(([rail]) => ({ rail, plan: 'monthly' as const }));
+  .flatMap(([rail]) => PLANS.map((plan) => ({ rail, plan })));
 
 /**
  * Цена, по которой продление спишет в момент `at`.
@@ -97,6 +97,64 @@ export async function effectivePriceAt(
   if (inForce === undefined) return listed;
 
   return { amountMinor: inForce.amountMinor, currency: currencyOf(inForce.currency) };
+}
+
+/**
+ * Сколько списать у этого человека: цена продления, но не выше той, на
+ * которую он согласился, — если о более высокой ему не объявляли.
+ *
+ * Без этого согласие на 400 ₽, данное сразу после снижения с 500, дало
+ * бы списание 500: снижение для продлений вступает лишь через 30 дней.
+ */
+export async function renewalPriceFor(
+  db: Executor,
+  settings: SettingsRegistry,
+  params: {
+    readonly userId: string;
+    readonly plan: PlanKind;
+    readonly rail: Rail;
+    readonly at: Date;
+  },
+): Promise<Price | undefined> {
+  const price = await effectivePriceAt(db, settings, params);
+  if (price === undefined) return undefined;
+
+  const [consent] = await db
+    .select()
+    .from(billingConsents)
+    .where(
+      and(
+        eq(billingConsents.userId, params.userId),
+        eq(billingConsents.rail, params.rail),
+        eq(billingConsents.plan, params.plan),
+      ),
+    )
+    .orderBy(desc(billingConsents.consentedAt))
+    .limit(1);
+
+  // Согласия нет или оно не ниже цены — потолок не нужен.
+  if (consent?.currency !== price.currency || consent.amountMinor >= price.amountMinor) {
+    return price;
+  }
+
+  // Действующая цена объявлена после согласия — человек предупреждён.
+  const [inForce] = await db
+    .select({ announcedAt: billingPriceChanges.announcedAt })
+    .from(billingPriceChanges)
+    .where(
+      and(
+        eq(billingPriceChanges.rail, params.rail),
+        eq(billingPriceChanges.plan, params.plan),
+        isNull(billingPriceChanges.canceledAt),
+        lte(billingPriceChanges.effectiveAt, params.at),
+      ),
+    )
+    .orderBy(desc(billingPriceChanges.effectiveAt))
+    .limit(1);
+
+  return (inForce?.announcedAt.getTime() ?? 0) > consent.consentedAt.getTime()
+    ? price
+    : { amountMinor: consent.amountMinor, currency: price.currency };
 }
 
 function currencyOf(value: string): Price['currency'] {

@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { glob, readFile } from 'node:fs/promises';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -350,7 +351,9 @@ describe('без авторизации панель не отдаёт данн�
      * должно быть данных человека. Данные панель запрашивает уже с
      * пропуском, отдельным обращением.
      */
-    const dist = join(import.meta.dirname, '../../../../admin/dist');
+    const admin = join(import.meta.dirname, '../../../../admin');
+    // Панель ещё не собрана (в CI тесты идут до сборки) — та же оболочка из исходника.
+    const dist = existsSync(join(admin, 'dist')) ? join(admin, 'dist') : admin;
     const mount = createAdminRouter({ config: configOf(), staticDir: dist });
 
     // Открытых путей ровно один — страница; входы живут отдельно.

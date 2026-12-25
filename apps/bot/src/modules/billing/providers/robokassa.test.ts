@@ -140,12 +140,8 @@ describe('ссылка на оплату', () => {
     expect(checkout.autoRenews).toBe(false);
   });
 
-  it('на согласованном просится у месяца и не просится у года', async () => {
-    /**
-     * У годового тарифа списание раз в год без напоминания — человек за
-     * год забудет, что подписывался. §14 требует автосписание, но не
-     * требует делать его там, где оно вредит.
-     */
+  it('на согласованном просится по согласию и у месяца, и у года', async () => {
+    // Решение заказчицы 25.12.2026: год продлевается сам, как и месяц.
     const approved = createRobokassaProvider({ ...DEPS, recurringApproved: true });
 
     const base = {
@@ -155,6 +151,7 @@ describe('ссылка на оплату', () => {
       currency: 'RUB',
       title: 'Подписка',
       description: 'Период',
+      renewable: true,
     } as const;
 
     const monthly = await approved.createCheckout({
@@ -170,21 +167,28 @@ describe('ссылка на оплату', () => {
       invoiceNumber: 1005,
     });
 
-    expect(new URL(monthly.url).searchParams.get('Recurring')).toBe('true');
-    expect(monthly.autoRenews).toBe(true);
+    for (const checkout of [monthly, yearly]) {
+      const query = new URL(checkout.url).searchParams;
 
-    expect(new URL(yearly.url).searchParams.get('Recurring')).toBeNull();
-    expect(yearly.autoRenews).toBe(false);
+      expect(query.get('Recurring')).toBe('true');
+      // Дочерние списания идут только по карте (решение 12.09.2026, ответ 12).
+      expect(query.get('IncCurrLabel')).toBe('BankCard');
+      expect(checkout.autoRenews).toBe(true);
+    }
 
-    /**
-     * Способ оплаты (решение заказчицы 12.09.2026, ответ 12): месяц с
-     * автопродлением — только банковская карта, потому что дочерние
-     * списания идут только по карте; год — покупательница выбирает сама
-     * (СБП — после подтверждения Робокассой). `IncCurrLabel` в подпись не
-     * входит — по документации интерфейса оплаты.
-     */
-    expect(new URL(monthly.url).searchParams.get('IncCurrLabel')).toBe('BankCard');
-    expect(new URL(yearly.url).searchParams.get('IncCurrLabel')).toBeNull();
+    // Никто не спросил человека — платёж разовый.
+    const { renewable: _asked, ...silent } = base;
+    const unasked = await approved.createCheckout({
+      ...silent,
+      plan: 'yearly',
+      ref: 'r-6a',
+      invoiceNumber: 1010,
+    });
+
+    expect(new URL(unasked.url).searchParams.get('Recurring')).toBeNull();
+    expect(unasked.autoRenews).toBe(false);
+    expect(approved.canRenew('yearly')).toBe(true);
+    expect(provider.canRenew('monthly')).toBe(false);
   });
 
   it('месяц без автопродления способ оплаты не навязывает', async () => {
@@ -233,7 +237,7 @@ describe('ссылка на оплату', () => {
     const cases = [
       { who: provider, renewable: undefined, ref: 'r-7', invoiceNumber: 1006 },
       { who: provider, renewable: false, ref: 'r-8', invoiceNumber: 1007 },
-      { who: approved, renewable: undefined, ref: 'r-9', invoiceNumber: 1008 },
+      { who: approved, renewable: true, ref: 'r-9', invoiceNumber: 1008 },
       { who: approved, renewable: false, ref: 'r-10', invoiceNumber: 1009 },
     ] as const;
 

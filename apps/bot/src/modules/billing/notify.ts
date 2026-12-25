@@ -10,6 +10,7 @@ import { markBlocked } from '../users/users.repo.js';
 import { textsFor } from '../../texts/index.js';
 import type { TextProfile } from '../../texts/types.js';
 import { priceText, untilText } from './checkout.service.js';
+import { periodWord } from './tariffs.js';
 import type { RenewalNotice } from './notice.service.js';
 import type { PriceChangeNotice } from './price-change.service.js';
 
@@ -87,6 +88,14 @@ export function createPaymentNotifier(deps: NotifierDeps): PaymentNotifier {
      * снимается — здесь исполняется.
      */
     button: 'pay' | 'stop' | 'none' = 'none',
+    /**
+     * Сбой отправки — вызывающему, а не только в журнал.
+     *
+     * Для предупреждений о списании и о цене: их проходы отмечают «сказано»
+     * по отсутствию ошибки, и проглоченный сбой значил бы списание без
+     * предупреждения (оферта п. 7.4.1).
+     */
+    mustReach = false,
   ) => {
     const chatId = await chatOf(deps.db, userId);
     if (chatId === undefined) return;
@@ -121,6 +130,7 @@ export function createPaymentNotifier(deps: NotifierDeps): PaymentNotifier {
       }
 
       deps.logger.error({ err: error, userId }, 'Не удалось сказать человеку про оплату');
+      if (mustReach) throw error;
     }
   };
 
@@ -144,9 +154,11 @@ export function createPaymentNotifier(deps: NotifierDeps): PaymentNotifier {
       // Дата — день списания, не конец периода: обещание про списание.
       await say(
         notice.userId,
-        (texts, chargeDay) => texts.billing.renewalAhead(priceText(notice.price), chargeDay),
+        (texts, chargeDay) =>
+          texts.billing.renewalAhead(priceText(notice.price), chargeDay, periodWord(notice.plan)),
         notice.chargeAt,
         'stop',
+        true,
       );
     },
 
@@ -158,9 +170,11 @@ export function createPaymentNotifier(deps: NotifierDeps): PaymentNotifier {
             priceText(notice.oldPrice),
             priceText(notice.newPrice),
             fromDay,
+            periodWord(notice.plan),
           ),
         notice.effectiveAt,
         'stop',
+        true,
       );
     },
   };

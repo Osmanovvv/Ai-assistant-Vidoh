@@ -290,14 +290,26 @@ describe('«Перенести»', () => {
 
   it('через перевод стрелок назад сдвигает на день, а не на «те же сутки» (ревизия этапа 3, D6)', async () => {
     /**
-     * Берлин, срок — воскресенье 25.10.2026 (в эту ночь стрелки уходят
-     * на час назад: сутки длятся 25 часов). «Сутки как 24 часа» давали
-     * 23:00 того же воскресенья, дата не менялась, и человек читал «Этой
-     * записи больше нет». Нужен понедельник 26.10, полночь по Берлину.
+     * Берлин, срок — последнее воскресенье октября (в эту ночь стрелки
+     * уходят на час назад: сутки длятся 25 часов). «Сутки как 24 часа»
+     * давали 23:00 того же воскресенья, дата не менялась, и человек читал
+     * «Этой записи больше нет». Нужен понедельник, полночь по Берлину.
+     *
+     * Год считается, а не вписан: вписанный однажды оказался в прошлом, а
+     * слишком далёкий срок бот не принимает.
      */
+    const lastSunday = (year: number): number => {
+      const end = Date.UTC(year, 9, 31);
+      return end - new Date(end).getUTCDay() * DAY;
+    };
+    const thisYear = new Date().getUTCFullYear();
+    const sunday =
+      lastSunday(thisYear) - DAY > Date.now() ? lastSunday(thisYear) : lastSunday(thisYear + 1);
+    const HOUR = 3_600_000;
+
     await testDb().update(users).set({ timezone: 'Europe/Berlin' }).where(eq(users.id, userId));
     const item = await sow({
-      deadlineAt: new Date('2026-10-24T22:00:00.000Z'),
+      deadlineAt: new Date(sunday - 2 * HOUR),
       deadlineAccuracy: 'day',
     });
 
@@ -306,7 +318,9 @@ describe('«Перенести»', () => {
 
     await bot.handleUpdate(callbackUpdate(`${REMINDER_ACTION.postpone}${toShortId(item.id)}`));
 
-    expect((await reload(item.id))?.deadlineAt?.toISOString()).toBe('2026-10-25T23:00:00.000Z');
+    expect((await reload(item.id))?.deadlineAt?.toISOString()).toBe(
+      new Date(sunday + DAY - HOUR).toISOString(),
+    );
     expect(edits(calls).at(-1)).toMatch(/Перенесла/u);
   });
 });

@@ -1,0 +1,7 @@
+# ВЫДОХ: копия базы и проверка восстановления. Только эти два задания:
+# строка из ops/cron/vydoh, чистящая журналы всех контейнеров, сюда не
+# перенесена нарочно — сервер общий с другими проектами.
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+20 3 * * * root set -a && . /opt/vydoh/backup.env && set +a && bash /opt/vydoh/ops/backup.sh >> /var/log/vydoh-backup.log 2>&1
+0 4 * * * root set -a && . /opt/vydoh/backup.env && set +a && bash /opt/vydoh/ops/restore-check.sh >> /var/log/vydoh-backup.log 2>&1

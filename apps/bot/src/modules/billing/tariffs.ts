@@ -48,6 +48,11 @@ export const RENEWAL_CHARGED_BY: Readonly<Record<Rail, 'us' | 'provider'>> = {
 
 export const PLANS = ['monthly', 'yearly'] as const;
 
+/** Период тарифа словом: «раз в месяц», «ещё на год». */
+export function periodWord(plan: PlanKind): string {
+  return plan === 'monthly' ? 'месяц' : 'год';
+}
+
 export interface Price {
   /** Копейки у рублей, штуки у звёзд. */
   readonly amountMinor: number;
@@ -158,7 +163,7 @@ export function renewFrom(currentPeriodEnd: Date, now: Date): Date {
 export const RENEWAL_LEAD_MS = 24 * 3_600_000;
 
 /**
- * Когда уйдёт первое автосписание, если человек оплатит месяц сейчас.
+ * Когда уйдёт первое автосписание, если человек оплатит тариф сейчас.
  *
  * Считается тем же путём, каким приём оплаты назначит период
  * (`renewFrom` + `periodEndAfter`), и тем же отступом, каким проход
@@ -170,6 +175,7 @@ export const RENEWAL_LEAD_MS = 24 * 3_600_000;
  * у платящего новый период начинается с конца прежнего, а не с сегодня.
  */
 export function firstRenewalChargeAt(params: {
+  readonly plan: PlanKind;
   readonly now: Date;
   readonly currentPeriodEnd?: Date | undefined;
 }): Date {
@@ -178,5 +184,5 @@ export function firstRenewalChargeAt(params: {
       ? params.now
       : renewFrom(params.currentPeriodEnd, params.now);
 
-  return new Date(periodEndAfter(from, 'monthly').getTime() - RENEWAL_LEAD_MS);
+  return new Date(periodEndAfter(from, params.plan).getTime() - RENEWAL_LEAD_MS);
 }

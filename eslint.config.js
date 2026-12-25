@@ -111,8 +111,9 @@ export default tseslint.config(
   },
 
   {
-    // Конфигурационные файлы на JavaScript вне типизированного проекта.
-    files: ['**/*.js'],
+    // JavaScript вне типизированного проекта: конфигурация и скрипты сервера,
+    // которые запускаются прямо из файла, без сборки.
+    files: ['**/*.js', 'ops/**/*.mjs'],
     extends: [tseslint.configs.disableTypeChecked],
   },
 

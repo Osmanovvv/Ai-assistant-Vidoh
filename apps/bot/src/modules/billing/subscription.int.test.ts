@@ -1212,6 +1212,7 @@ describe('удаление данных отменяет продление у �
       asked,
       provider: {
         name: 'telegram:stars',
+        canRenew: () => true,
         createCheckout: () => Promise.reject(new Error('не нужно')),
         readEvent: () => Promise.resolve(undefined),
         stopRenewal: (params: { readonly subscriptionRef: string }) => {
